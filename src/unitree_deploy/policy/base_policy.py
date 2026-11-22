@@ -22,6 +22,17 @@ ExecutionProvider: TypeAlias = str | tuple[str, dict[str, str]]
 DEFAULT_POLICY_CLASS = "unitree_deploy.policy.base_policy:BasePolicy"
 
 
+def create_policy_session(model_path: Path, providers: Sequence[ExecutionProvider] | None):
+    session_providers = list(providers) if providers is not None else ["CPUExecutionProvider"]
+    session_options = ort.SessionOptions()
+    session_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED
+    return ort.InferenceSession(
+        str(model_path),
+        sess_options=session_options,
+        providers=session_providers,
+    )
+
+
 class BasePolicy:
     """Base ONNX policy wrapper.
 
@@ -53,14 +64,7 @@ class BasePolicy:
         self._observation_needs_prime = self.obs_prime_on_reset
 
         self.model_path = (self.policy_yaml_path.parent / self.config["policy_path"]).resolve()
-        session_providers = list(providers) if providers is not None else ["CPUExecutionProvider"]
-        session_options = ort.SessionOptions()
-        session_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED
-        self.session = ort.InferenceSession(
-            str(self.model_path),
-            sess_options=session_options,
-            providers=session_providers,
-        )
+        self.session = create_policy_session(self.model_path, providers)
 
     # ----- Action, joint-order, and timing config -----
 

@@ -14,6 +14,7 @@ from unitree_deploy.utils.yaml_utils import load_yaml
 
 
 POLICY_DEBUG_VIZ_TOPIC = 'rt/policy_debug_viz'
+_FRAME_TIMEOUT_S = .5
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,7 @@ def load_velocity_viz_config(robot: RobotModel) -> VelocityVizConfig:
     )
 
 
-def policy_debug_viz_packet(policy, settings, command=None) -> str:
+def policy_debug_viz_packet(policy, settings, command=None, *, command_input=None) -> str:
     """Send the active reference and unscaled velocity command in physical units."""
     color = [float(value) for value in settings.get('color', [.35, .65, 1.])]
     opacity = float(settings.get('opacity', .25))
@@ -59,6 +60,8 @@ def policy_debug_viz_packet(policy, settings, command=None) -> str:
     packet = {'enabled': bool(settings.get('enabled', True)),
               'toggle_key': str(settings.get('toggle_key', 'g')).lower(), 'active': False,
               'color': color, 'opacity': opacity, 'velocity_command': None}
+    if command_input is not None:
+        packet['command_input'] = command_input.tolist()
     reference_pose = getattr(policy, 'reference_pose', None)
     if reference_pose is not None:
         ref = reference_pose()
@@ -107,6 +110,12 @@ class PolicyDebugViz:
             if self.visible is None:
                 self.visible = frame['enabled']
 
+    def latest_command_input(self) -> list[float] | None:
+        with self.lock:
+            if self.frame is None or time.monotonic() - self.received_at >= _FRAME_TIMEOUT_S:
+                return None
+            return self.frame.get('command_input')
+
     def handle_key(self, key: str) -> bool:
         with self.lock:
             if key != self.toggle_key:
@@ -118,7 +127,7 @@ class PolicyDebugViz:
         with self.lock:
             frame = self.frame
             visible = self.visible
-            fresh = time.monotonic() - self.received_at < .5
+            fresh = time.monotonic() - self.received_at < _FRAME_TIMEOUT_S
         if not visible or not fresh or frame is None:
             return
         command = frame.get('velocity_command')

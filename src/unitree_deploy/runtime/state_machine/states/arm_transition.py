@@ -113,7 +113,7 @@ class ArmTransitionState(ControllerState):
                 self.motion_q = policy.first_reference_q()
                 if getattr(policy, "replacement_reference", None) is not None and policy.reference_window is not None:
                     # Keep the old actor active for the legs while the arms blend to the new pose.
-                    target = policy.compute_target_q(context)
+                    target = self.compute_policy_target(controller, policy, context)
                 else:
                     target = self.start_q
                     kp, kd = profile.kp_fixed_stand, profile.kd_fixed_stand
@@ -133,11 +133,11 @@ class ArmTransitionState(ControllerState):
                 policy.observation.prime(policy_context)
                 policy._observation_needs_prime = False
             _arm_history(policy, policy_context, self.arm_indices, self.arm_previous_action)
-            target = policy.compute_target_q(policy_context)
+            target = self.compute_policy_target(controller, policy, policy_context)
             # Inference records a new action; restore the frozen arm columns for the next tick.
             _arm_history(policy, policy_context, self.arm_indices, self.arm_previous_action)
         else:
-            target = policy.compute_target_q(context)
+            target = self.compute_policy_target(controller, policy, context)
 
         # Filter full-body velocity targets before blending the arms. Copy so arm
         # overrides and speed limiting cannot change the EMA's internal history.
@@ -157,7 +157,6 @@ class ArmTransitionState(ControllerState):
                 target[self.arm_indices] - self.last_arm_target, -max_step, max_step
             )
         self.last_arm_target = target[self.arm_indices].copy()
-        controller.last_policy_command[:] = context.command
         controller.send_joint_cmd(
             controller.reorder_policy_to_sdk(target), kp, kd
         )

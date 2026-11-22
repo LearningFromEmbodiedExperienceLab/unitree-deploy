@@ -233,20 +233,16 @@ environment.
     unitree-controller --mode real --net <interface> --ckpt ckpt/g1/vanilla_ppo_flat
     ```
 
-On Jetson Orin, use a GPU-enabled ONNX Runtime build compatible with your
-JetPack and Python versions. The controller defaults to `cpu` and also accepts
-`--inference-backend cuda`, `tensorrt`, or `tensorrt-fp16`.
+The main and Z1 controllers default to motor-side PD in simulation and on hardware. The host passes feedforward torque through unchanged and uses the latest joint feedback to limit the target position so the predicted PD plus feedforward torque fits the motor’s model range. With zero stiffness, the target position has no effect on damping torque. Actual torque depends on the state at execution. Add `--explicit-torque` to compute PD plus feedforward at the host control rate, clip the sum to each motor’s model XML `ctrlrange`, and send torque with zero PD gains. In simulation, native MuJoCo actuators apply PD feedback and force limits at each physics step. With `--explicit-torque` the simulator holds the commanded torque between controller updates.
 
-```bash
-unitree-controller --mode real --net <interface> --ckpt ckpt/g1/supermimic_lafan --inference-backend tensorrt
-```
+Run `unitree-controller --dryrun --ckpt ckpt/g1/vanilla_ppo_flat` to measure ONNX inference with synthetic inputs. The same command accepts `--multi-ckpt` and `--inference-backend`. Each model runs 100 warmups and 1000 timed calls, then prints mean, P50, P95, and maximum latency. Timings cover one synchronous ONNX call and exclude observation processing and DDS.
 
-The controller checks that the requested provider loads. Before using
-`tensorrt-fp16` on hardware, compare its actions against the CPU backend
-on the same observations.
+On Jetson Orin, the command above uses the default CPU build of ONNX Runtime.
+For GPU inference, install a GPU-enabled ONNX Runtime build compatible with
+your JetPack and Python versions, then add `--inference-backend tensorrt`
+to the command.
 
-See the [TensorRT setup guide](README.tensorrt.md) for wheel installation,
-building from source on JetPack 5.1.1, and offline verification.
+See the [Orin TensorRT setup guide](README.tensorrt.md) for installation and verification.
 
 ### Share RealSense on the same machine
 
@@ -461,7 +457,7 @@ In simulation, the mapped keys are `enter` for `A`, `\` for `Start`, `b` for
 
 ## ✅ TODO
 
-- [ ] Max torque clipping.
+- [x] Max torque clipping.
 - [x] G1 motion tracking policy support.
 - [x] Pico humanoid teleoperation over DDS with MimicLite.
 - [ ] Check viser usability for odometry and RealSense hardware deployment.

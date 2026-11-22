@@ -2,21 +2,102 @@
 
 [English](README.tensorrt.md)
 
-`unitree-controller --inference-backend tensorrt` 通过 ONNX Runtime 加载
-`TensorrtExecutionProvider`，并把 `CUDAExecutionProvider` 作为次选。
-控制器启动时会检查 TensorRT provider 是否成功初始化。
-`trtexec` 可以单独验证系统 TensorRT 能否执行模型。控制器还需要能加载该 provider 的 GPU 版 ONNX Runtime。
+控制器默认使用 CPU 版 ONNX Runtime。需要 GPU 加速时，推理路径是
+`unitree-controller → GPU 版 ONNX Runtime → JetPack 的 TensorRT/CUDA 运行库 → Orin GPU`。
+两种方式都直接加载策略的 ONNX 文件，motion tracking 部署可以省去 Any4HDMI 和 PyTorch。
+
+选 `--inference-backend tensorrt` 后，ONNX Runtime 优先把能处理的计算交给 TensorRT，
+其余交给 CUDA 或 CPU。控制器启动时会检查 TensorRT provider 是否初始化成功，失败会报错。
+[ONNX Runtime TensorRT 文档](https://onnxruntime.ai/docs/execution-providers/TensorRT-ExecutionProvider.html#python)
 
 以下命令在 `unitree-deploy` 仓库根目录运行。
 
-## 1. 确认 JetPack 和运行库
+## 1. 确认板上的 JetPack
 
 ```bash
-uname -m
 head -n 1 /etc/nv_tegra_release
-dpkg-query -W nvidia-l4t-core
-ldconfig -p | grep -E 'lib(cuda|cudart|cudnn|nvinfer|nvonnxparser)\.so'
+ldconfig -p | grep -E 'lib(cuda|cudart|cudnn|nvinfer)\.so'
 ```
+
+GPU wheel 需要支持 Orin（`aarch64`、`sm_87`）和 TensorRT provider，
+并匹配板上 JetPack 的 CUDA、cuDNN、TensorRT 运行库以及 Python 版本。
+使用预编译 wheel 时，板上只需对应的运行库。CUDA Toolkit 用于下面的源码构建。
+若板上是 JetPack 5.1.1 且找不到匹配的 wheel，
+见文末的[兼容方案](#jetpack-511-兼容方案)。
+[ONNX Runtime 兼容表](https://onnxruntime.ai/docs/execution-providers/TensorRT-ExecutionProvider.html#requirements)
+
+## 2. 安装 GPU 版 ONNX Runtime
+
+以下使用符合项目版本要求（ONNX Runtime 1.24.4 或以上）的 wheel 和原 checkpoint。
+将 `wheel_path` 换成 wheel 的绝对路径。`cp311` 对应 Python 3.11，
+`cp312` 用 `--python 3.12`。项目锁定的是 CPU 包，因此在 GPU 环境里跳过它。
+
+```bash
+gpu_env="$HOME/.venvs/unitree-deploy-tensorrt"
+wheel_path=/path/to/onnxruntime_gpu.whl
+UV_PROJECT_ENVIRONMENT="$gpu_env" uv sync --python 3.11 --no-install-package onnxruntime
+uv pip install --python "$gpu_env/bin/python" "$wheel_path"
+```
+
+按[项目安装说明](README.zh-CN.md#-安装)把 `unitree_sdk2_python` 安装到同一环境。
+
+## 3. 验证并启动
+
+用 `vanilla_ppo_flat` 先离线验证。下面的检查加载策略并执行一次推理，无需连接机器人。
+
+<details>
+<summary>离线验证命令</summary>
+
+```bash
+ckpt_dir=ckpt/g1/vanilla_ppo_flat
+"$gpu_env/bin/python" - "$ckpt_dir/policy.yaml" <<'PY'
+import sys
+from pathlib import Path
+
+import numpy as np
+from unitree_deploy.runtime.controllers.checkpoints import build_ckpt_profile
+
+profile = build_ckpt_profile(
+    "default",
+    Path(sys.argv[1]),
+    providers=("TensorrtExecutionProvider", "CUDAExecutionProvider"),
+)
+session = profile.policy.session
+actions = session.run(None, {"obs": np.zeros((1, 480), dtype=np.float32)})[0]
+assert actions.shape == (1, 29) and np.isfinite(actions).all()
+print(session.get_providers())
+print(actions.shape)
+PY
+```
+
+输出应包含 `TensorrtExecutionProvider` 和 `(1, 29)`。
+
+</details>
+
+用实际的 DDS 网卡和 checkpoint 启动控制器。示例使用 `eth0`。
+
+```bash
+ckpt_dir=ckpt/g1/vanilla_ppo_flat
+"$gpu_env/bin/unitree-controller" \
+  --mode real --net eth0 --ckpt "$ckpt_dir" --inference-backend tensorrt
+```
+
+直接调用这个环境的控制器。对 GPU 环境运行普通 `uv sync` 或 `uv run` 会重新同步 CPU 包。
+真机使用 `tensorrt-fp16` 前，用同一组观测与 CPU 后端比较动作输出。
+[uv 同步说明](https://docs.astral.sh/uv/concepts/projects/sync/)
+
+## 常见报错
+
+| 现象 | 检查方法 |
+| --- | --- |
+| `Available providers: AzureExecutionProvider, CPUExecutionProvider` | 用运行控制器的同一个 Python 打印 `onnxruntime.__file__` 和 `onnxruntime.get_available_providers()`，确认它加载的是 GPU wheel。 |
+| `TensorrtExecutionProvider did not initialize` | 查看前面的 ORT 日志。若有缺失库，对 wheel 中的 `onnxruntime/capi/libonnxruntime_providers_tensorrt.so` 运行 `ldd`，按缺失库的版本核对 JetPack 和 wheel。 |
+| `Unsupported model IR version: 10, max supported IR version: 9` | wheel 中的 ORT 版本太旧。对于 `vanilla_ppo_flat`，可使用文末的兼容方案。其他 checkpoint 需要支持其 ONNX IR 版本的 wheel。 |
+| `is not a supported wheel on this platform` | 核对 `uname -m`、环境内的 `python --version` 和 wheel 文件名的架构及 CPython 标签。 |
+
+需要切回 CPU 时，从原项目环境使用原 checkpoint 和 `--inference-backend cpu`。
+
+## JetPack 5.1.1 兼容方案
 
 `R35`、`REVISION: 3.1` 对应 JetPack 5.1.1，原配 CUDA 11.4、
 cuDNN 8.6 和 TensorRT 8.5.2。CUDA 的 `.so` 文件名只能看出主版本，编译前可运行
@@ -30,13 +111,6 @@ cuDNN 8.6 和 TensorRT 8.5.2。CUDA 的 `.so` 文件名只能看出主版本，�
 /usr/src/tensorrt/bin/trtexec \
   --onnx=ckpt/g1/vanilla_ppo_flat/policy_6000_w_symm_w_muon.onnx
 ```
-
-## 2. 获取 GPU wheel
-
-已有预编译包时，确认它面向 Jetson Orin（`aarch64`、`sm_87`），包含 TensorRT
-provider，并与目标机的 CUDA、cuDNN 和 TensorRT 版本匹配。当前项目支持 Python 3.11
-和 3.12，分别对应 `cp311` 和 `cp312`。使用 ONNX Runtime 1.24.4 或更高版本时，可直接用原
-checkpoint，跳到[安装和验证](#4-安装和验证)。 [Jetson wheel 指南](https://github.com/NVIDIA/skills/blob/main/skills/jetson-package/SKILL.md#gpu-python-wheels-on-jetson) · [ONNX Runtime 兼容表](https://onnxruntime.ai/docs/execution-providers/TensorRT-ExecutionProvider.html#requirements)
 
 ### JetPack 5.1.1 从源码构建
 
@@ -87,7 +161,7 @@ ort_build_dir="$(mktemp -d "$HOME/unitree-ort-jp5.XXXXXX")"
 )
 ```
 
-## 3. 为 ORT 1.16.3 生成兼容 checkpoint
+### 为 ORT 1.16.3 生成兼容 checkpoint
 
 仓库里的 `vanilla_ppo_flat` 模型使用 ONNX IR 10 和 opset 18。ORT 1.16.3
 支持 opset 18，最高支持 IR 9。下面的命令只处理这份由 `Gemm` 和 `Elu`
@@ -128,76 +202,11 @@ print(target)
 PY
 ```
 
-装好兼容 wheel 后，用 `ckpt/g1/vanilla_ppo_flat_jp5` 作为控制器的 checkpoint。
-
-## 4. 安装和验证
-
-用独立的运行环境安装 GPU wheel。项目的 `uv.lock` 声明了 CPU 版 `onnxruntime`，
-因此在同步项目依赖时显式跳过它。将 `wheel_path` 换成 wheel 的绝对路径。
-如用 `cp312` wheel，将 `--python 3.11` 改为 `--python 3.12`。
-[uv 项目环境配置](https://docs.astral.sh/uv/concepts/projects/config/#project-environment-path)
+用第 2 节的 `uv sync` 命令创建环境，把 `wheel_path` 设为编译出的 wheel 的绝对路径。
+安装 wheel 时同时固定 NumPy 版本。
 
 ```bash
-gpu_env="$HOME/.venvs/unitree-deploy-tensorrt"
-wheel_path=/path/to/onnxruntime_gpu.whl
-UV_PROJECT_ENVIRONMENT="$gpu_env" uv sync --python 3.11 --no-install-package onnxruntime
-
-# JetPack 5.1.1 构建的 ORT 1.16.3
 uv pip install --python "$gpu_env/bin/python" "$wheel_path" 'numpy==1.26.4'
-
-# 对于满足当前项目要求的新版 wheel，上面的安装命令改用这一行：
-# uv pip install --python "$gpu_env/bin/python" "$wheel_path"
 ```
 
-仍需按[项目安装说明](README.zh-CN.md#-安装)把 `unitree_sdk2_python` 安装到这个环境。
-
-先用实际 checkpoint 验证 TensorRT session 和一次推理。下面的命令使用仓库的
-checkpoint 加载入口，不启动控制器。使用新版 ORT 时，把 `ckpt_dir` 设成
-`ckpt/g1/vanilla_ppo_flat`。
-
-```bash
-ckpt_dir=ckpt/g1/vanilla_ppo_flat_jp5
-"$gpu_env/bin/python" - "$ckpt_dir/policy.yaml" <<'PY'
-import sys
-from pathlib import Path
-
-import numpy as np
-from unitree_deploy.runtime.controllers.checkpoints import build_ckpt_profile
-
-profile = build_ckpt_profile(
-    "default",
-    Path(sys.argv[1]),
-    providers=("TensorrtExecutionProvider", "CUDAExecutionProvider"),
-)
-session = profile.policy.session
-actions = session.run(None, {"obs": np.zeros((1, 480), dtype=np.float32)})[0]
-assert actions.shape == (1, 29) and np.isfinite(actions).all()
-print(session.get_providers())
-print(actions.shape)
-PY
-```
-
-输出应包含 `TensorrtExecutionProvider` 和 `(1, 29)`。然后用原来的 DDS
-网卡启动控制器，示例中用 `eth0`：
-
-```bash
-"$gpu_env/bin/unitree-controller" \
-  --mode real --net eth0 --ckpt "$ckpt_dir" --inference-backend tensorrt
-```
-
-直接调用这个环境的控制器，或设置 `UV_PROJECT_ENVIRONMENT="$gpu_env"` 后用
-`uv run --no-sync`。对 GPU 环境运行普通 `uv sync` 或 `uv run` 会重新同步 CPU 包。
-如果要启用 `tensorrt-fp16`，先用同一组观测对比 CPU 和 FP16 的动作输出。
-[uv 同步说明](https://docs.astral.sh/uv/concepts/projects/sync/)
-
-## 常见报错
-
-| 现象 | 检查方法 |
-| --- | --- |
-| `Available providers: AzureExecutionProvider, CPUExecutionProvider` | 用运行控制器的同一个 Python 打印 `onnxruntime.__file__` 和 `onnxruntime.get_available_providers()`，确认它加载的是 GPU wheel。 |
-| `TensorrtExecutionProvider did not initialize` | 查看前面的 ORT 日志。若有缺失库，对 wheel 中的 `onnxruntime/capi/libonnxruntime_providers_tensorrt.so` 运行 `ldd`，按缺失库的版本核对 JetPack 和 wheel。 |
-| `Unsupported model IR version: 10, max supported IR version: 9` | ORT 1.16.3 加载到了原模型。将 `--ckpt` 指向生成的 `vanilla_ppo_flat_jp5`。 |
-| `is not a supported wheel on this platform` | 核对 `uname -m`、环境内的 `python --version` 和 wheel 文件名的架构及 CPython 标签。 |
-
-需要临时用 CPU 时，从原有项目环境启动控制器，使用原 checkpoint 和
-`--inference-backend cpu`。
+把第 3 节两处 `ckpt_dir` 都改为 `ckpt/g1/vanilla_ppo_flat_jp5`，再验证和启动。

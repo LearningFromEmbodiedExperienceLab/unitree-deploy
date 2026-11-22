@@ -56,8 +56,16 @@ def resolve_state_machine_path(base_dir: Path, explicit_path: Path | None = None
     if explicit_path is not None:
         return explicit_path.expanduser().resolve()
 
+    base_dir = base_dir.expanduser().resolve()
     candidate = base_dir / STATE_MACHINE_FILE
-    return candidate.resolve() if candidate.exists() else None
+    if candidate.is_file():
+        return candidate.resolve()
+
+    for parent in base_dir.parents:
+        if parent.name == "ckpt":
+            shared = parent / STATE_MACHINE_FILE
+            return shared.resolve() if shared.is_file() else None
+    return None
 
 
 def load_state_machine_config(path: Path | None) -> dict[str, Any]:

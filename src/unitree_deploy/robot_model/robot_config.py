@@ -114,6 +114,7 @@ def resolve_terrain_xml(terrain: str | Path) -> Path:
 def compose_model_scene_xml(source_xml_path: Path, terrain_xml_path: Path, robot: str) -> Path:
     source_root = _load_mjcf_with_includes(source_xml_path)
     terrain_root = _load_mjcf_with_includes(terrain_xml_path)
+    _absolutize_asset_files(terrain_root, terrain_xml_path.parent)
     source_bytes = ET.tostring(source_root, encoding="utf-8")
     terrain_bytes = ET.tostring(terrain_root, encoding="utf-8")
     cache_key = b"\0".join(
@@ -133,7 +134,6 @@ def compose_model_scene_xml(source_xml_path: Path, terrain_xml_path: Path, robot
         return output_path
 
     _absolutize_compiler_dirs(source_root, source_xml_path.parent)
-    _absolutize_asset_files(terrain_root, terrain_xml_path.parent)
     _merge_mjcf_roots(source_root, terrain_root)
 
     tree = ET.ElementTree(source_root)
@@ -204,15 +204,9 @@ def _absolutize_compiler_dirs(root: ET.Element, base_dir: Path) -> None:
 
 
 def _absolutize_asset_files(root: ET.Element, base_dir: Path) -> None:
-    asset = root.find("asset")
-    if asset is None:
-        return
-
-    for element in asset.iter():
-        value = element.get("file")
-        if not value:
-            continue
-        value_path = Path(value).expanduser()
+    files = root.findall("asset/.//*[@file]") + root.findall(".//flexcomp[@file]")
+    for element in files:
+        value_path = Path(element.attrib["file"]).expanduser()
         if not value_path.is_absolute():
             value_path = (base_dir / value_path).resolve()
         element.set("file", value_path.as_posix())

@@ -4,6 +4,8 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from typing import Any
 
+import numpy as np
+
 from unitree_deploy.config.defaults import DAMPING_STATE
 from ..config import parse_transitions
 
@@ -34,6 +36,16 @@ class ControllerState(ABC):
 
     def next_on_done(self) -> str | None:
         return self.transitions.get("done")
+
+    @staticmethod
+    def compute_policy_target(controller, policy, context) -> np.ndarray:
+        target = policy.compute_target_q(context)
+        controller.last_policy_command[:] = context.command
+        for spec, term in zip(policy.config.get("observations", ()), policy.observation.observations):
+            if spec["type"] == "command":
+                controller.last_command_input = term.buffer[-1].astype(np.float32)
+                break
+        return target
 
     def on_motion_unavailable(self, controller, exc) -> str:
         controller.log(f"{exc}; returning to damping")

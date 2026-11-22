@@ -167,18 +167,15 @@ web-policy --robot g1 --ckpt /home/syw/.gitrepos/unitree-deploy/ckpt/g1/vanilla_
 unitree-controller --mode real --net <interface> --ckpt ckpt/g1/vanilla_ppo_flat
 ```
 
-在 Jetson Orin 上，需要使用与 JetPack 和 Python 版本匹配、支持 GPU 的 ONNX Runtime。
-控制器默认使用 `cpu`，也可以通过 `--inference-backend` 选择
-`cuda`、`tensorrt` 或 `tensorrt-fp16`。
+仿真和真机的主控制器、Z1 控制器均默认使用电机端 PD，主机原样发送前馈力矩，并根据最近的关节反馈限制目标位置，使有位置增益的关节在该反馈状态下的预计总力矩落入模型限值。位置增益为零时，调整目标位置无法限制阻尼力矩。实际力矩取决于电机执行时的状态。加上 `--explicit-torque` 后，主机按控制周期计算 PD 加前馈总力矩，按模型 XML 中每个电机的 `ctrlrange` 限幅，并将下发的 PD 增益置零。仿真默认由 MuJoCo 原生执行器在物理步内计算 PD 并限制输出力矩。控制器加上 `--explicit-torque` 时，仿真桥在两条控制命令之间保持收到的力矩。
 
-```bash
-unitree-controller --mode real --net <interface> --ckpt ckpt/g1/supermimic_lafan --inference-backend tensorrt
-```
+用模拟输入测试单模型 ONNX 推理延迟，可运行 `unitree-controller --dryrun --ckpt ckpt/g1/vanilla_ppo_flat`。命令也支持 `--multi-ckpt` 和 `--inference-backend`。每个模型预热 100 次，再单独计时 1000 次，输出平均值、P50、P95 和最大值。计时范围为一次同步 ONNX 调用，观测构造和 DDS 通信均在范围之外。
 
-控制器会在启动时检查所选 provider 是否加载成功。真机使用 `tensorrt-fp16` 前，
-用同一组观测与 CPU 后端比较动作输出。
+Jetson Orin 上默认用 CPU 版 ONNX Runtime，可直接使用上面的启动方式。
+如果要用 GPU 加速 ONNX 推理，先装与板上 JetPack 和 Python 匹配的 GPU 版 ONNX Runtime，
+再在启动命令里加上 `--inference-backend tensorrt`。
 
-Jetson Orin 的 wheel 安装、JetPack 5.1.1 源码构建和离线验证见 [TensorRT 配置指南](README.tensorrt.zh-CN.md)。
+安装和验证步骤见 [Orin TensorRT 配置指南](README.tensorrt.zh-CN.md)。
 
 ### Z1 阻抗控制器
 

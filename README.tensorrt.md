@@ -2,23 +2,108 @@
 
 [简体中文](README.tensorrt.zh-CN.md)
 
-`unitree-controller --inference-backend tensorrt` loads ONNX Runtime's
-`TensorrtExecutionProvider` first and `CUDAExecutionProvider` second. The
-controller checks at startup that the TensorRT provider initializes.
-`trtexec` verifies that the system TensorRT installation can run the model.
-The controller also needs a GPU-enabled ONNX Runtime build that can load the
-provider.
+The controller defaults to CPU ONNX Runtime. With GPU acceleration,
+the inference path is `unitree-controller → GPU ONNX Runtime → JetPack TensorRT/CUDA libraries → Orin GPU`.
+Both paths load the ONNX policy directly. Motion tracking deployment can omit Any4HDMI and PyTorch.
+
+With `--inference-backend tensorrt`, ONNX Runtime assigns supported parts of
+the model to TensorRT first and sends the rest to CUDA or CPU. The controller
+reports an error at startup if the TensorRT provider fails to initialize.
+[ONNX Runtime TensorRT documentation](https://onnxruntime.ai/docs/execution-providers/TensorRT-ExecutionProvider.html#python)
 
 Run the commands below from the `unitree-deploy` repository root.
 
-## 1. Check JetPack and runtime libraries
+## 1. Check the board's JetPack version
 
 ```bash
-uname -m
 head -n 1 /etc/nv_tegra_release
-dpkg-query -W nvidia-l4t-core
-ldconfig -p | grep -E 'lib(cuda|cudart|cudnn|nvinfer|nvonnxparser)\.so'
+ldconfig -p | grep -E 'lib(cuda|cudart|cudnn|nvinfer)\.so'
 ```
+
+The GPU wheel must support Orin (`aarch64`, `sm_87`) and include the TensorRT
+provider. Match it to the board's JetPack CUDA, cuDNN, and TensorRT libraries
+and to your Python version. A prebuilt wheel needs the matching runtime libraries.
+The CUDA Toolkit is used for the source build below.
+If you are on JetPack 5.1.1 and cannot find a matching wheel, see the
+[compatibility setup](#jetpack-511-compatibility-setup).
+[ONNX Runtime compatibility table](https://onnxruntime.ai/docs/execution-providers/TensorRT-ExecutionProvider.html#requirements)
+
+## 2. Install GPU ONNX Runtime
+
+These steps use a wheel that meets the project's ONNX Runtime 1.24.4 or later
+requirement and the original checkpoint. Set `wheel_path` to the wheel's
+absolute path. Use Python 3.11 for `cp311` or change to `--python 3.12` for
+`cp312`. The project locks the CPU package, so skip it when syncing the GPU environment.
+
+```bash
+gpu_env="$HOME/.venvs/unitree-deploy-tensorrt"
+wheel_path=/path/to/onnxruntime_gpu.whl
+UV_PROJECT_ENVIRONMENT="$gpu_env" uv sync --python 3.11 --no-install-package onnxruntime
+uv pip install --python "$gpu_env/bin/python" "$wheel_path"
+```
+
+Install `unitree_sdk2_python` into the same environment as described in the [project setup instructions](README.md#-setup).
+
+## 3. Verify and run
+
+Use `vanilla_ppo_flat` for an offline check. The command below loads the policy
+and runs one inference without connecting to the robot.
+
+<details>
+<summary>Offline verification command</summary>
+
+```bash
+ckpt_dir=ckpt/g1/vanilla_ppo_flat
+"$gpu_env/bin/python" - "$ckpt_dir/policy.yaml" <<'PY'
+import sys
+from pathlib import Path
+
+import numpy as np
+from unitree_deploy.runtime.controllers.checkpoints import build_ckpt_profile
+
+profile = build_ckpt_profile(
+    "default",
+    Path(sys.argv[1]),
+    providers=("TensorrtExecutionProvider", "CUDAExecutionProvider"),
+)
+session = profile.policy.session
+actions = session.run(None, {"obs": np.zeros((1, 480), dtype=np.float32)})[0]
+assert actions.shape == (1, 29) and np.isfinite(actions).all()
+print(session.get_providers())
+print(actions.shape)
+PY
+```
+
+The output should include `TensorrtExecutionProvider` and `(1, 29)`.
+
+</details>
+
+Start the controller with your DDS network interface and checkpoint. The example uses `eth0`.
+
+```bash
+ckpt_dir=ckpt/g1/vanilla_ppo_flat
+"$gpu_env/bin/unitree-controller" \
+  --mode real --net eth0 --ckpt "$ckpt_dir" --inference-backend tensorrt
+```
+
+Call the controller directly from this environment. A regular `uv sync` or `uv run`
+targeting the GPU environment will sync the CPU package back into it.
+Before using `tensorrt-fp16` on hardware, compare its actions with the CPU
+backend on the same observations.
+[uv sync documentation](https://docs.astral.sh/uv/concepts/projects/sync/)
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| `Available providers: AzureExecutionProvider, CPUExecutionProvider` | Print `onnxruntime.__file__` and `onnxruntime.get_available_providers()` with the same Python that runs the controller. Check that it loads the GPU wheel. |
+| `TensorrtExecutionProvider did not initialize` | Check the preceding ORT logs. If a library is missing, run `ldd` on `onnxruntime/capi/libonnxruntime_providers_tensorrt.so` from the installed wheel and check the missing library's version against JetPack and the wheel. |
+| `Unsupported model IR version: 10, max supported IR version: 9` | The wheel's ORT version is too old. For `vanilla_ppo_flat`, see the compatibility setup below. Other checkpoints need a wheel that supports their ONNX IR version. |
+| `is not a supported wheel on this platform` | Compare `uname -m` and the target environment's `python --version` with the wheel's architecture and CPython tags. |
+
+To switch back to CPU, use the original project environment, original checkpoint, and `--inference-backend cpu`.
+
+## JetPack 5.1.1 compatibility setup
 
 `R35` with `REVISION: 3.1` corresponds to JetPack 5.1.1, which ships with
 CUDA 11.4, cuDNN 8.6, and TensorRT 8.5.2. The CUDA `.so` filename shows its
@@ -34,15 +119,6 @@ version as `libnvinfer8`. [NVIDIA JetPack 5.1.1 package list](https://docs.nvidi
 /usr/src/tensorrt/bin/trtexec \
   --onnx=ckpt/g1/vanilla_ppo_flat/policy_6000_w_symm_w_muon.onnx
 ```
-
-## 2. Get a GPU wheel
-
-If you already have a prebuilt wheel, check that it targets Jetson Orin
-(`aarch64`, `sm_87`), includes the TensorRT provider, and matches the device's
-CUDA, cuDNN, and TensorRT versions. The project supports Python 3.11 (`cp311`)
-and 3.12 (`cp312`). For a compatible wheel with ONNX Runtime 1.24.4 or later,
-use the original checkpoint and proceed to [Install and verify](#4-install-and-verify).
-[NVIDIA Jetson wheel guide](https://github.com/NVIDIA/skills/blob/main/skills/jetson-package/SKILL.md#gpu-python-wheels-on-jetson) · [ONNX Runtime compatibility table](https://onnxruntime.ai/docs/execution-providers/TensorRT-ExecutionProvider.html#requirements)
 
 ### Build from source on JetPack 5.1.1
 
@@ -96,7 +172,7 @@ ort_build_dir="$(mktemp -d "$HOME/unitree-ort-jp5.XXXXXX")"
 )
 ```
 
-## 3. Prepare the checkpoint for ORT 1.16.3
+### Prepare the checkpoint for ORT 1.16.3
 
 The repository's `vanilla_ppo_flat` model uses ONNX IR 10 and opset 18.
 ORT 1.16.3 supports opset 18 and can load models up to IR 9. The conversion
@@ -139,81 +215,11 @@ print(target)
 PY
 ```
 
-After installing the compatible wheel, point the controller at
-`ckpt/g1/vanilla_ppo_flat_jp5`.
-
-## 4. Install and verify
-
-Install the GPU wheel in a separate runtime environment. The project lockfile
-declares the CPU `onnxruntime` package, so skip that package when syncing the
-project dependencies. Set `wheel_path` to the wheel's absolute path. For a
-`cp312` wheel, use `--python 3.12` in the sync command.
-[uv project environment configuration](https://docs.astral.sh/uv/concepts/projects/config/#project-environment-path)
+Create the environment with the `uv sync` command from step 2. Set `wheel_path`
+to the absolute path of the wheel you built and pin NumPy when installing it.
 
 ```bash
-gpu_env="$HOME/.venvs/unitree-deploy-tensorrt"
-wheel_path=/path/to/onnxruntime_gpu.whl
-UV_PROJECT_ENVIRONMENT="$gpu_env" uv sync --python 3.11 --no-install-package onnxruntime
-
-# ORT 1.16.3 built for JetPack 5.1.1
 uv pip install --python "$gpu_env/bin/python" "$wheel_path" 'numpy==1.26.4'
-
-# For a newer wheel that meets the project requirements, use the command below.
-# uv pip install --python "$gpu_env/bin/python" "$wheel_path"
 ```
 
-Install `unitree_sdk2_python` into the same environment as described in the
-[project setup instructions](README.md#-setup).
-
-Load the actual checkpoint and run one inference using the repository's
-checkpoint loader. This check runs offline. For a newer ONNX Runtime build,
-set `ckpt_dir` to `ckpt/g1/vanilla_ppo_flat`.
-
-```bash
-ckpt_dir=ckpt/g1/vanilla_ppo_flat_jp5
-"$gpu_env/bin/python" - "$ckpt_dir/policy.yaml" <<'PY'
-import sys
-from pathlib import Path
-
-import numpy as np
-from unitree_deploy.runtime.controllers.checkpoints import build_ckpt_profile
-
-profile = build_ckpt_profile(
-    "default",
-    Path(sys.argv[1]),
-    providers=("TensorrtExecutionProvider", "CUDAExecutionProvider"),
-)
-session = profile.policy.session
-actions = session.run(None, {"obs": np.zeros((1, 480), dtype=np.float32)})[0]
-assert actions.shape == (1, 29) and np.isfinite(actions).all()
-print(session.get_providers())
-print(actions.shape)
-PY
-```
-
-The output should include `TensorrtExecutionProvider` and `(1, 29)`. Then
-start the controller with your DDS network interface. The example uses `eth0`.
-
-```bash
-"$gpu_env/bin/unitree-controller" \
-  --mode real --net eth0 --ckpt "$ckpt_dir" --inference-backend tensorrt
-```
-
-Call the controller directly from this environment, or set
-`UV_PROJECT_ENVIRONMENT="$gpu_env"` and use `uv run --no-sync`. A regular
-`uv sync` or `uv run` targeting the GPU environment will sync the CPU package
-back into it. Before using `tensorrt-fp16` on hardware, compare its actions with
-the CPU backend on the same observations.
-[uv sync documentation](https://docs.astral.sh/uv/concepts/projects/sync/)
-
-## Troubleshooting
-
-| Symptom | What to check |
-| --- | --- |
-| `Available providers: AzureExecutionProvider, CPUExecutionProvider` | Print `onnxruntime.__file__` and `onnxruntime.get_available_providers()` with the same Python that runs the controller. Check that it loads the GPU wheel. |
-| `TensorrtExecutionProvider did not initialize` | Check the preceding ORT logs. If a library is missing, run `ldd` on `onnxruntime/capi/libonnxruntime_providers_tensorrt.so` from the installed wheel and check the missing library's version against JetPack and the wheel. |
-| `Unsupported model IR version: 10, max supported IR version: 9` | ORT 1.16.3 loaded the original model. Point `--ckpt` at the generated `vanilla_ppo_flat_jp5` directory. |
-| `is not a supported wheel on this platform` | Compare `uname -m` and the target environment's `python --version` with the wheel's architecture and CPython tags. |
-
-To switch back to CPU temporarily, run the controller from the original
-project environment with the original checkpoint and `--inference-backend cpu`.
+Set `ckpt_dir` to `ckpt/g1/vanilla_ppo_flat_jp5` in both commands in step 3.

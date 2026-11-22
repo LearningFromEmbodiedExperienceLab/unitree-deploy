@@ -65,9 +65,8 @@ class PolicyState(ControllerState):
         ):
             controller.log("tracking odometry missing or stale; returning to damping")
             return DAMPING_STATE
-        controller.last_policy_command[:] = observation.command
         try:
-            policy_target_q = profile.policy.compute_target_q(observation)
+            policy_target_q = self.compute_policy_target(controller, profile.policy, observation)
         except MotionUnavailable as exc:
             return self.on_motion_unavailable(controller, exc)
         except ObservationUnavailable as exc:

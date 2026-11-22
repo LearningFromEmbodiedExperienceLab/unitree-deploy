@@ -8,6 +8,7 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
+
 from unitree_deploy.config.defaults import (
     ACC_SENSOR_NAMES,
     BAND_CLEARANCE,
@@ -120,18 +121,27 @@ class SimBridge:
         self.cmd_lock = threading.Lock()
 
         self.sensors = []
-        if not config.sensors:
-            self.model = mujoco.MjModel.from_xml_path(str(config.robot.xml_path))
-        else:
-            spec = mujoco.MjSpec.from_file(str(config.robot.xml_path))
-            for path in config.sensors:
-                sensor_path = path.expanduser().resolve()
-                sensor_config = load_yaml(sensor_path)
-                sensor_class = import_symbol(sensor_config["sensor_class"], sensor_path.parent)
-                sensor = sensor_class(**sensor_config.get("params", {}))
-                sensor.configure_model(spec)
-                self.sensors.append(sensor)
-            self.model = spec.compile()
+        spec = mujoco.MjSpec.from_file(str(config.robot.xml_path))
+        for path in config.sensors:
+            sensor_path = path.expanduser().resolve()
+            sensor_config = load_yaml(sensor_path)
+            sensor_class = import_symbol(sensor_config["sensor_class"], sensor_path.parent)
+            sensor = sensor_class(**sensor_config.get("params", {}))
+            sensor.configure_model(spec)
+            self.sensors.append(sensor)
+        # Force = ctrl - kp * actuator_length - kd * actuator_velocity.
+        # Limit the resulting force, since the reference term alone can exceed the torque range.
+        for motor in spec.actuators:
+            limits = motor.ctrlrange.copy()
+            if motor.forcelimited != 0 and motor.forcerange[0] < motor.forcerange[1]:
+                limits[0] = max(limits[0], motor.forcerange[0])
+                limits[1] = min(limits[1], motor.forcerange[1])
+            motor.forcerange = limits
+            motor.forcelimited = True
+            motor.ctrllimited = False
+            motor.biastype = mujoco.mjtBias.mjBIAS_AFFINE
+        spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+        self.model = spec.compile()
         self.model.opt.timestep = 1.0 / SIM_HZ
         self.data = mujoco.MjData(self.model)
         self.policy_debug_viz = PolicyDebugViz(
@@ -169,9 +179,6 @@ class SimBridge:
         self.motor_joint_ids = self.actuator_joint_ids()
         self.motor_qposadr = self.model.jnt_qposadr[self.motor_joint_ids].astype(np.int64)
         self.motor_dofadr = self.model.jnt_dofadr[self.motor_joint_ids].astype(np.int64)
-        # Actuator ctrlrange is the final safety clamp before writing data.ctrl.
-        self.ctrl_lower = self.model.actuator_ctrlrange[:, 0].copy()
-        self.ctrl_upper = self.model.actuator_ctrlrange[:, 1].copy()
 
         self.initial_qpos = self.make_initial_qpos()
         self.initial_joint_qpos = self.initial_qpos[self.motor_qposadr].copy()
@@ -182,7 +189,6 @@ class SimBridge:
         self.kp = np.zeros(self.num_motor, dtype=np.float64)
         self.kd = np.zeros(self.num_motor, dtype=np.float64)
         self.tau_ff = np.zeros(self.num_motor, dtype=np.float64)
-        self.motor_enable = np.zeros(self.num_motor, dtype=bool)
         self.ctrl = np.zeros(self.num_motor, dtype=np.float64)
 
         self.imu_gyro = self.sensor_slice(
@@ -400,6 +406,7 @@ class SimBridge:
         mujoco.mj_resetData(self.model, self.data)
         self.data.qpos[:] = self.initial_qpos
         self.data.qvel[:] = 0.0
+        self.model.actuator_biasprm[:, 1:3] = 0.0
         self.data.ctrl[:] = 0.0
         mujoco.mj_forward(self.model, self.data)
 
@@ -410,7 +417,6 @@ class SimBridge:
                 self.kp[:] = 0.0
                 self.kd[:] = 0.0
                 self.tau_ff[:] = 0.0
-                self.motor_enable[:] = False
             if self.band_on:
                 self.band_z = self.band_start_z
                 self.band_anchors[:] = self.band_start_anchors
@@ -421,12 +427,15 @@ class SimBridge:
     # ----- DDS input: LowCmd from controller.py -----
 
     def update_motor_command(self, motor_index: int, cmd) -> None:
+        if int(getattr(cmd, "mode", 1)) == 0:
+            self.target_q[motor_index] = self.target_dq[motor_index] = 0.0
+            self.kp[motor_index] = self.kd[motor_index] = self.tau_ff[motor_index] = 0.0
+            return
         self.target_q[motor_index] = float(cmd.q)
         self.target_dq[motor_index] = float(cmd.dq)
         self.kp[motor_index] = float(cmd.kp)
         self.kd[motor_index] = float(cmd.kd)
         self.tau_ff[motor_index] = float(cmd.tau)
-        self.motor_enable[motor_index] = int(getattr(cmd, "mode", 1)) != 0
 
     def on_lowcmd(self, msg) -> None:
         if msg is None:
@@ -582,16 +591,6 @@ class SimBridge:
     def current_keys(self) -> set[str]:
         return self.keyboard.active_keys()
 
-    def current_stick_keys(self) -> set[str]:
-        return self.keyboard.stick_keys()
-
-    def current_command(self) -> tuple[float, float, float]:
-        stick_keys = self.current_stick_keys()
-        lx = float("a" in stick_keys) - float("d" in stick_keys)
-        rx = float("q" in stick_keys) - float("e" in stick_keys)
-        ly = float("w" in stick_keys) - float("s" in stick_keys)
-        return ly, -lx, -rx
-
     # ----- Physics step helpers -----
 
     def apply_band(self) -> None:
@@ -617,17 +616,14 @@ class SimBridge:
             )
 
     def compute_ctrl(self) -> np.ndarray:
-        # PD target arrays are written by the DDS callback; this runs inside the MuJoCo step loop.
-        q = self.data.qpos[self.motor_qposadr]
-        dq = self.data.qvel[self.motor_dofadr]
         with self.cmd_lock:
-            self.ctrl[:] = (
-                self.kp * (self.target_q - q)
-                + self.kd * (self.target_dq - dq)
-                + self.tau_ff
-            )
-            self.ctrl[~self.motor_enable] = 0.0
-        np.clip(self.ctrl, self.ctrl_lower, self.ctrl_upper, out=self.ctrl)
+            #  # Joint transmissions express actuator length and velocity in gear-scaled units.
+            #  gear = self.model.actuator_gear[:, 0]
+            #  self.model.actuator_biasprm[:, 1] = -self.kp / gear
+            #  self.model.actuator_biasprm[:, 2] = -self.kd / gear
+            self.model.actuator_biasprm[:, 1] = -self.kp
+            self.model.actuator_biasprm[:, 2] = -self.kd
+            self.ctrl[:] = self.kp * self.target_q + self.kd * self.target_dq + self.tau_ff
         return self.ctrl
 
     # ----- DDS output: simulated robot state -----
@@ -636,7 +632,7 @@ class SimBridge:
         with self.lock:
             qpos = self.data.qpos.copy()
             qvel = self.data.qvel.copy()
-            ctrl = self.data.ctrl[: self.num_motor].copy()
+            ctrl = self.data.actuator_force[: self.num_motor].copy()
             sensordata = self.data.sensordata.copy()
 
         gyro = qvel[3:6]
@@ -772,17 +768,14 @@ class SimBridge:
                         ]
                     )
                 else:
-                    command = self.current_command()
+                    command = self.policy_debug_viz.latest_command_input()
+                    command_text = "--" if command is None else " ".join(f"{value:+.2f}" for value in command)
                     fields = [
                         ("state", "running", "green"),
                         ("speed", f"{self.simulation_speed:g}x", "cyan"),
                         ("t", f"{steps / SIM_HZ:6.2f}s", "cyan"),
                         ("height", f"{self.data.qpos[2]:.3f}m", "magenta"),
-                        (
-                            "remote",
-                            f"{command[0]:+.2f} {command[1]:+.2f} {command[2]:+.2f}",
-                            "white",
-                        ),
+                        ("cmd", command_text, "white"),
                         (
                             "base_cmd",
                             "yes" if self.base_command_received else "no",

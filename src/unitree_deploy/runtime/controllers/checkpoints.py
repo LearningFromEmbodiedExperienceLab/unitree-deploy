@@ -14,6 +14,20 @@ from unitree_deploy.utils.yaml_utils import load_yaml
 
 
 @dataclass(frozen=True)
+class RuntimeConfig:
+    mode: str
+    net: str | None
+    ckpt_dir: Path
+    robot: str | None
+    multi_ckpt: Path | None = None
+    state_machine: Path | None = None
+    motion_path: Path | None = None
+    providers: tuple[ExecutionProvider, ...] | None = None
+    explicit_torque: bool = False
+    dryrun: bool = False
+
+
+@dataclass(frozen=True)
 class CkptProfile:
     name: str
     policy_yaml_path: Path

@@ -1,8 +1,6 @@
 import signal
 import threading
 import time
-from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 from unitree_deploy.config.defaults import (
@@ -18,12 +16,12 @@ from unitree_deploy.config.defaults import (
     sim_key_for_button,
 )
 from unitree_deploy.obs.base_obs import ObservationContext
-from unitree_deploy.policy.base_policy import ExecutionProvider
 from unitree_deploy.robot_model.robot_config import DEFAULT_ROBOT
 from unitree_deploy.visualization.policy_debug_viz import POLICY_DEBUG_VIZ_TOPIC, policy_debug_viz_packet
 from unitree_deploy.utils.yaml_utils import load_yaml
 from unitree_sdk2py.idl.std_msgs.msg.dds_ import String_
-from unitree_deploy.runtime.controllers.checkpoints import PolicyManager
+from unitree_deploy.runtime.controllers.checkpoints import PolicyManager, RuntimeConfig
+from unitree_deploy.runtime.torque import JointCommandSender, clipped_pd_torque
 from unitree_deploy.runtime.timing import LoopTimer
 from unitree_deploy.runtime.transport.remote import RemoteCommand
 from unitree_deploy.runtime.state_machine import (
@@ -52,19 +50,7 @@ def status(fields) -> None:
     console.status(fields)
 
 
-@dataclass(frozen=True)
-class RuntimeConfig:
-    mode: str
-    net: str | None
-    ckpt_dir: Path
-    robot: str | None
-    multi_ckpt: Path | None = None
-    state_machine: Path | None = None
-    motion_path: Path | None = None
-    providers: tuple[ExecutionProvider, ...] | None = None
-
-
-class Controller:
+class Controller(JointCommandSender):
     """Real-time Unitree controller shared by sim and real deployment.
 
     Data flow:
@@ -88,6 +74,7 @@ class Controller:
         self.obs_joint_order = list(self.active_profile.obs_joint_order)
         self.num_joints = len(self.sdk_joint_order)
         self.raw_command = self.active_profile.command_default.copy()
+        self.configure_joint_commands(self.robot, self.sdk_joint_order)
         self.zero = np.zeros(self.num_joints, dtype=np.float64)
         self.target_sdk = np.zeros(self.num_joints, dtype=np.float32)
 
@@ -112,6 +99,7 @@ class Controller:
         self.odom_received_at = None
         self.command = self.active_profile.command_default.copy()
         self.last_policy_command = self.active_profile.command_default.copy()
+        self.last_command_input: np.ndarray | None = None
         self.remote = RemoteCommand()
         self.log = log
 
@@ -199,12 +187,11 @@ class Controller:
         )
         copy_dim = min(self.raw_command.size, joystick_command.size)
         joystick_command = joystick_command[:copy_dim]
-        if self.config.mode == "real":
-            command_min = profile.command_min[:copy_dim]
-            command_max = profile.command_max[:copy_dim]
-            neutral = np.clip(0.0, command_min, command_max)
-            scale = np.where(joystick_command < 0.0, neutral - command_min, command_max - neutral)
-            joystick_command = neutral + np.clip(joystick_command, -1.0, 1.0) * scale
+        command_min = profile.command_min[:copy_dim]
+        command_max = profile.command_max[:copy_dim]
+        neutral = np.clip(0.0, command_min, command_max)
+        scale = np.where(joystick_command < 0.0, neutral - command_min, command_max - neutral)
+        joystick_command = neutral + np.clip(joystick_command, -1.0, 1.0) * scale
         self.raw_command[:copy_dim] = joystick_command
         np.clip(self.raw_command, profile.command_min, profile.command_max, out=self.command)
 
@@ -305,6 +292,7 @@ class Controller:
         self.state_machine.transition(state, force=force)
 
     def on_state_transition(self) -> None:
+        self.last_command_input = None
         if self.state_machine.current.reset_policy_on_enter:
             self.active_profile.policy.reset()
 
@@ -348,18 +336,13 @@ class Controller:
 
     # ----- DDS output -----
 
-    def send_joint_cmd(
-        self,
-        target_q: np.ndarray,
-        kp: np.ndarray,
-        kd: np.ndarray,
-        *,
-        enable: bool = True,
-        target_dq: np.ndarray | None = None,
-        tau_ff: np.ndarray | None = None,
-    ) -> None:
-        target_dq = self.zero if target_dq is None else target_dq
-        tau_ff = self.zero if tau_ff is None else tau_ff
+    def _compute_explicit_torque(self, target_q, target_dq, kp, kd, tau_ff):
+        with self.lock:
+            return clipped_pd_torque(
+                target_q, target_dq, kp, kd, self.q, self.dq, tau_ff, self.torque_ranges,
+            )
+
+    def _write_joint_cmd(self, target_q, target_dq, kp, kd, tau_ff, enable):
         if self.dds.has_mode_fields:
             with self.lock:
                 self.low_cmd.mode_pr = int(self.mode_pr)
@@ -394,6 +377,7 @@ class Controller:
         if set_timing is not None:
             set_timing(paused, speed)
         if not paused:
+            self.last_command_input = None
             if self.policy_manager.switch.enabled and self.button_pressed(self.policy_manager.switch.button):
                 self.switch_to_next_policy()
             else:
@@ -402,6 +386,7 @@ class Controller:
             policy = self.active_profile.policy if self.state_machine.current.state_type == "policy" else None
             self.policy_debug_viz_pub.Write(String_(policy_debug_viz_packet(
                 policy, self.motion_ghost_settings, self.last_policy_command,
+                command_input=self.last_command_input,
             )))
 
     # ----- Main loop and cleanup -----
@@ -451,8 +436,8 @@ class Controller:
 
             now = time.perf_counter()
             if now - last_log >= 1.0:
-                command = self.last_policy_command
-                command_text = " ".join(f"{value:+.2f}" for value in command)
+                command = self.last_command_input
+                command_text = "--" if command is None else " ".join(f"{value:+.2f}" for value in command)
                 state_style = "green" if self.state == RUN_POLICY_STATE else "yellow"
                 status(
                     [

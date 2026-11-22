@@ -22,6 +22,7 @@ from unitree_deploy.config.defaults import (
     Z1_UDP_NAMESPACE,
     Z1_UDP_SERVICE_PATH,
 )
+from unitree_deploy.runtime.torque import JointCommandSender, clipped_pd_torque
 from unitree_deploy.runtime.timing import LoopTimer
 from unitree_deploy.runtime.state_machine import ControllerStateMachine
 from unitree_deploy.runtime.transport.remote import RemoteCommand
@@ -52,6 +53,7 @@ class RuntimeConfig:
     mode: str
     net: str | None
     ckpt_dir: Path
+    explicit_torque: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,12 +104,13 @@ def z1_udp_service_command() -> list[str]:
     ]
 
 
-class Z1Controller:
+class Z1Controller(JointCommandSender):
     def __init__(self, config: RuntimeConfig) -> None:
         self.config = config
         self.profile_path = config.ckpt_dir.expanduser().resolve() / "policy.yaml"
         self.profile = load_z1_profile(self.profile_path)
         self.num_joints = len(self.profile.sdk_joint_order)
+        self.configure_joint_commands("b2z1", self.profile.sdk_joint_order)
         self.zero = np.zeros(self.num_joints, dtype=np.float64)
         self.target_sdk = np.zeros(self.num_joints, dtype=np.float64)
 
@@ -198,19 +201,13 @@ class Z1Controller:
     def on_state_transition(self) -> None:
         pass
 
-    def send_joint_cmd(
-        self,
-        target_q: np.ndarray,
-        kp: np.ndarray,
-        kd: np.ndarray,
-        *,
-        enable: bool = True,
-        target_dq: np.ndarray | None = None,
-        tau_ff: np.ndarray | None = None,
-    ) -> None:
-        target_q = np.asarray(target_q, dtype=np.float64)
-        target_dq = self.zero if target_dq is None else target_dq
-        tau_ff = self.zero if tau_ff is None else tau_ff
+    def _compute_explicit_torque(self, target_q, target_dq, kp, kd, tau_ff):
+        with self.lock:
+            return clipped_pd_torque(
+                target_q, target_dq, kp, kd, self.q, self.dq, tau_ff, self.torque_ranges,
+            )
+
+    def _write_joint_cmd(self, target_q, target_dq, kp, kd, tau_ff, enable):
         for index, cmd in enumerate(self.low_cmd.cmds):
             cmd.mode = 1 if enable else 0
             cmd.q = float(target_q[index])
@@ -245,6 +242,8 @@ class Z1Controller:
             ready = self.state_ready()
             if ready:
                 self.step()
+            elif self.config.explicit_torque and self.has_low_state:
+                self.send_joint_cmd(self.zero, self.zero, self.zero, enable=False)
             if self.controller_state_pub is not None:
                 self.controller_state_pub.Write(String_(self.state))
 
