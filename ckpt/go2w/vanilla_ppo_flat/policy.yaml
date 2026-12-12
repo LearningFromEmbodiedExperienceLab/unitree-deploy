@@ -1,0 +1,61 @@
+# LocoLab Velocity-Flat-Go2W, 2026-12-07_19-56-12_newton_mjwarp_drift/model_1467.pt
+robot: go2w
+policy_class: unitree_deploy.policy.wheel_legged_policy:WheelLeggedPolicy
+policy_path: policy_1467.onnx
+policy_input_name: obs
+policy_output_name: actions
+physics_dt: 0.005
+decimation: 4
+policy_step_dt: 0.02
+runtime_command_dim: 3
+
+# SDK2 LowCmd/LowState order. LocoLab calls the four wheel joints *_foot_joint.
+sdk_joint_order: &motors [
+  FR_hip_joint, FR_thigh_joint, FR_calf_joint, FL_hip_joint, FL_thigh_joint, FL_calf_joint,
+  RR_hip_joint, RR_thigh_joint, RR_calf_joint, RL_hip_joint, RL_thigh_joint, RL_calf_joint,
+  FR_wheel_joint, FL_wheel_joint, RR_wheel_joint, RL_wheel_joint
+]
+obs_joint_order: *motors
+action_joint_order: *motors
+velocity_joint_names: &wheels [FR_wheel_joint, FL_wheel_joint, RR_wheel_joint, RL_wheel_joint]
+default_qpos: [0, 0.8, -1.5, 0, 0.8, -1.5, 0, 0.8, -1.5, 0, 0.8, -1.5, 0, 0, 0, 0]
+
+obs_group_concat_mode: term_major
+obs_prime_on_reset: true
+obs_use_scaled_prev_action: false
+observation_types:
+  base_ang_vel: BaseAngularVelocityObservation
+  projected_gravity: ProjectedGravityObservation
+  command: CommandObservation
+  joint_pos_rel: JointPositionObservation
+  joint_vel: JointVelocityObservation
+  prev_action: PreviousActionObservation
+observations:
+  - {type: base_ang_vel, history_len: 5}
+  - {type: projected_gravity, history_len: 5}
+  - type: command
+    history_len: 5
+    command_range: [[-1.2, 1.8], [-0.55, 0.55], [-1.6, 1.6]]
+  - type: joint_pos_rel
+    history_len: 5
+    joint_names: &legs [
+      FR_hip_joint, FR_thigh_joint, FR_calf_joint, FL_hip_joint, FL_thigh_joint, FL_calf_joint,
+      RR_hip_joint, RR_thigh_joint, RR_calf_joint, RL_hip_joint, RL_thigh_joint, RL_calf_joint
+    ]
+  - {type: joint_vel, history_len: 5, joint_names: *legs}
+  - {type: prev_action, history_len: 5, joint_names: *legs}
+  - {type: joint_vel, history_len: 5, joint_names: *wheels, clip: [-40, 40]}
+  - {type: prev_action, history_len: 5, joint_names: *wheels}
+
+action_dim: 16
+action_scale: [0.125, 0.25, 0.25, 0.125, 0.25, 0.25, 0.125, 0.25, 0.25, 0.125, 0.25, 0.25, 8, 8, 8, 8]
+# Bounds after scaling and offset, in rad for legs and rad/s for wheels.
+action_target_clip: [
+  &leg [-10, 10], *leg, *leg, *leg, *leg, *leg, *leg, *leg, *leg, *leg, *leg, *leg,
+  &wheel [-30.1, 30.1], *wheel, *wheel, *wheel
+]
+kp_policy: &kp [25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 0, 0, 0, 0]
+kd_policy: &kd [0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.5, 0.5, 0.5, 0.5]
+kp_fixed_stand: *kp
+kd_fixed_stand: *kd
+kd_damping: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0.5, 0.5, 0.5, 0.5]

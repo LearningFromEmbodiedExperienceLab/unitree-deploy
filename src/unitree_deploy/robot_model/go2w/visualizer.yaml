@@ -1,0 +1,11 @@
+initial_base:
+  pos: [0.0, 0.0, 0.43]
+  quat: [1.0, 0.0, 0.0, 0.0]
+viewer:
+  camera:
+    lookat: [0.0, 0.0, 0.43]
+    distance: 2.0
+    track_body: base_link
+  policy_debug_viz:
+    velocity:
+      offset: [0.0, 0.0, 0.35]

@@ -28,6 +28,7 @@ class RealSenseCaptureConfig:
     fps: int = 30
     enable_depth: bool = True
     align_depth_to_color: bool = True
+    spatial_filter: bool = False
 
     @classmethod
     def from_dict(cls, item: dict) -> "RealSenseCaptureConfig":
@@ -44,6 +45,7 @@ class RealSenseCaptureConfig:
             fps=int(item.get("fps", 30)),
             enable_depth=bool(item.get("enable_depth", True)),
             align_depth_to_color=bool(item.get("align_depth_to_color", True)),
+            spatial_filter=bool(item.get("spatial_filter", False)),
         )
 
 
@@ -74,8 +76,16 @@ class RealSenseCapture:
             self.depth_scale = 1.0
             self.align = None
             self.depth_intrinsics = None
+            self.depth_filters = ()
             if config.enable_depth:
                 self.depth_scale = float(profile.get_device().first_depth_sensor().get_depth_scale())
+                if config.spatial_filter:
+                    # Smooth stereo disparity, then return to depth before converting to meters.
+                    self.depth_filters = (
+                        rs.disparity_transform(True),
+                        rs.spatial_filter(),
+                        rs.disparity_transform(False),
+                    )
                 if config.align_depth_to_color:
                     self.align = rs.align(rs.stream.color)
                     self.depth_intrinsics = self.color_intrinsics
@@ -101,6 +111,8 @@ class RealSenseCapture:
         color = np.asarray(color_frame.get_data())[:, :, ::-1].copy()
         depth = None
         if depth_frame:
+            for depth_filter in self.depth_filters:
+                depth_frame = depth_filter.process(depth_frame)
             depth = np.asarray(depth_frame.get_data(), dtype=np.float32) * self.depth_scale
         return RealSenseFrame(
             camera_name=self.config.camera_name,

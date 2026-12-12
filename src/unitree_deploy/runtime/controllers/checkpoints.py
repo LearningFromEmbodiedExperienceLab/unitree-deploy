@@ -172,13 +172,9 @@ def build_ckpt_profile(
         if primary not in active:
             raise RuntimeError(f"{policy_yaml_path}: {primary} did not initialize (active providers: {active})")
     imu_source = parse_imu_source(policy)
-    sdk_joint_order = list(policy.sdk_joint_order)
-    obs_joint_order = list(policy.obs_joint_order)
-    num_joints = len(sdk_joint_order)
-    check_joint_config(policy, sdk_joint_order, obs_joint_order, num_joints)
-
-    sdk_to_obs = reorder_indices(sdk_joint_order, obs_joint_order)
-    obs_to_sdk = reorder_indices(obs_joint_order, sdk_joint_order)
+    num_joints = len(policy.sdk_joint_order)
+    check_joint_config(policy)
+    obs_to_sdk = np.asarray([policy.obs_joint_index[name] for name in policy.sdk_joint_order], dtype=np.int64)
     kp_policy = gain_array(policy, num_joints, "kp_policy", legacy_keys=("kp", "kps_real"))
     kd_policy = gain_array(policy, num_joints, "kd_policy", legacy_keys=("kd", "kds_real"))
     kp_fixed_stand = gain_array(policy, num_joints, "kp_fixed_stand", fallback=kp_policy)
@@ -200,9 +196,9 @@ def build_ckpt_profile(
         policy=policy,
         imu_source=imu_source,
         uses_secondary_imu=imu_source == "torso",
-        sdk_joint_order=sdk_joint_order,
-        obs_joint_order=obs_joint_order,
-        sdk_to_obs=sdk_to_obs,
+        sdk_joint_order=policy.sdk_joint_order,
+        obs_joint_order=policy.obs_joint_order,
+        sdk_to_obs=policy.sdk_to_obs_indices,
         obs_to_sdk=obs_to_sdk,
         kp_policy=kp_policy,
         kd_policy=kd_policy,
@@ -215,11 +211,6 @@ def build_ckpt_profile(
         default_q_obs=default_q_obs,
         default_q_sdk=default_q_sdk,
     )
-
-
-def reorder_indices(source: list[str], target: list[str]) -> np.ndarray:
-    source_index = {name: i for i, name in enumerate(source)}
-    return np.asarray([source_index[name] for name in target], dtype=np.int64)
 
 
 def parse_imu_source(policy: BasePolicy) -> str | None:
@@ -238,12 +229,10 @@ def parse_imu_source(policy: BasePolicy) -> str | None:
     return imu_source
 
 
-def check_joint_config(
-    policy: BasePolicy,
-    sdk_joint_order: list[str],
-    obs_joint_order: list[str],
-    num_joints: int,
-) -> None:
+def check_joint_config(policy: BasePolicy) -> None:
+    sdk_joint_order = policy.sdk_joint_order
+    obs_joint_order = policy.obs_joint_order
+    num_joints = len(sdk_joint_order)
     if len(obs_joint_order) != num_joints:
         raise ValueError(
             f"joint count mismatch: {len(obs_joint_order)} obs joints, "

@@ -26,6 +26,7 @@ class ObservationContext:
     command: np.ndarray
     base_pos_w: np.ndarray | None = None
     base_lin_vel_w: np.ndarray | None = None
+    pressed_buttons: frozenset[str] = frozenset()
 
 
 def _normalize_quaternion(quat) -> np.ndarray:
@@ -50,20 +51,26 @@ def _quat_to_body_gravity(quat) -> np.ndarray:
 class ObservationBase(ABC):
     """Base class for one observation term with optional history stacking.
 
+    Declare base_dim on fixed-size terms or pass it to super().__init__.
     History is stored internally in chronological order:
         buffer = [t-K+1, ..., t-1, t]
     The flattened output order can be changed per policy term with history_order.
     """
 
+    base_dim: int
+
     def __init__(
         self,
         *,
-        base_dim: int,
+        base_dim: int | None = None,
         history_len: int,
         history_order: str = "oldest_first",
         dtype=np.float32,
     ) -> None:
-        self.base_dim = int(base_dim)
+        if base_dim is not None:
+            self.base_dim = int(base_dim)
+        elif not hasattr(self, "base_dim"):
+            raise TypeError(f"{type(self).__name__} must define base_dim")
         self.history_len = int(history_len)
         if history_order not in ("oldest_first", "newest_first"):
             raise ValueError("history_order must be 'oldest_first' or 'newest_first'")
@@ -104,17 +111,24 @@ class ObservationBase(ABC):
     def reset(self) -> None:
         self.buffer.fill(0.0)
 
+    def close(self) -> None:
+        """Release any sensor reader owned by this term."""
+
     def prime(self, context: ObservationContext) -> None:
         """Fill every history frame with the current processed observation."""
-        current = self._compute_processed_current_obs(context)
-        self.buffer[:] = current
+        self.buffer[:] = self._compute_processed_current_obs(context)
 
     def update(self, context: ObservationContext) -> None:
-        current = self._compute_processed_current_obs(context)
+        self._append(self._compute_processed_current_obs(context))
+
+    def _append(self, current: np.ndarray) -> None:
         if self.history_len > 1:
-            # Shift left: drop oldest at index 0, move everyone down
             self.buffer[:-1] = self.buffer[1:]
         self.buffer[-1] = current
+
+    def hold_columns(self, columns, values: np.ndarray) -> None:
+        """Freeze selected joints across history using already processed values."""
+        self.buffer[:, columns] = values[columns]
 
     def ordered_buffer(self) -> np.ndarray:
         if self.history_order == "newest_first":
@@ -126,8 +140,12 @@ class ObservationBase(ABC):
         """Return base_dim raw values; the base class applies scale, clip, and history."""
         raise NotImplementedError
 
-    def _compute_processed_current_obs(self, context: ObservationContext) -> np.ndarray:
-        return self._process_values(self.compute(context))  # scale and clip raw obs values
+    def processed_values(self, context: ObservationContext) -> np.ndarray:
+        """Read a processed frame without advancing history."""
+        return self._process_values(self.compute(context))
+
+    # Existing depth plugins call this name when sampling camera-time history.
+    _compute_processed_current_obs = processed_values
 
     def _process_values(self, values) -> np.ndarray:
         current = np.asarray(values, dtype=self.dtype).reshape(-1)
@@ -145,22 +163,10 @@ class ObservationBase(ABC):
 class CommandObservation(ObservationBase):
     """Joystick command clipped into the policy command range (velocity_command semantics)."""
 
-    def __init__(
-        self,
-        *,
-        history_len: int,
-        command_range,
-        history_order: str = "oldest_first",
-        dtype=np.float32,
-    ) -> None:
+    def __init__(self, *, command_range, dtype=np.float32, **kwargs) -> None:
         command_range_array = np.asarray(command_range, dtype=dtype)
         num_commands = command_range_array.shape[0]
-        super().__init__(
-            base_dim=num_commands,
-            history_len=history_len,
-            history_order=history_order,
-            dtype=dtype,
-        )
+        super().__init__(base_dim=num_commands, dtype=dtype, **kwargs)
         self.command_min = command_range_array[:, 0]
         self.command_max = command_range_array[:, 1]
         self._current = np.empty(num_commands, dtype=self.dtype)
@@ -171,20 +177,43 @@ class CommandObservation(ObservationBase):
         return self._current
 
 
-class ProjectedGravityObservation(ObservationBase):
+class ButtonToggleObservation(ObservationBase):
+    """Binary observation toggled on each press of a remote button (for example, Select)."""
+
+    base_dim = 1
+
     def __init__(
         self,
         *,
-        history_len: int,
-        history_order: str = "oldest_first",
-        dtype=np.float32,
+        button: str = "Select",
+        initial: bool = False,
+        off_value: float = 0.0,
+        on_value: float = 1.0,
+        **kwargs,
     ) -> None:
-        super().__init__(
-            base_dim=3,
-            history_len=history_len,
-            history_order=history_order,
-            dtype=dtype,
-        )
+        super().__init__(**kwargs)
+        self.button = str(button)
+        self._initial = bool(initial)
+        self.off_value = float(off_value)
+        self.on_value = float(on_value)
+        self._active = self._initial
+        self.toggled = False
+
+    def reset(self) -> None:
+        super().reset()
+        self._active = self._initial
+        self.toggled = False
+
+    def compute(self, context: ObservationContext) -> np.ndarray:
+        self.toggled = self.button in context.pressed_buttons
+        if self.toggled:
+            self._active = not self._active
+        value = self.on_value if self._active else self.off_value
+        return np.array([value], dtype=self.dtype)
+
+
+class ProjectedGravityObservation(ObservationBase):
+    base_dim = 3
 
     def compute(self, context: ObservationContext) -> np.ndarray:
         return _quat_to_body_gravity(context.quat).astype(self.dtype, copy=False)
@@ -193,19 +222,7 @@ class ProjectedGravityObservation(ObservationBase):
 class BaseLinearVelocityObservation(ObservationBase):
     """Measured world-frame base velocity expressed in the base frame."""
 
-    def __init__(
-        self,
-        *,
-        history_len: int,
-        history_order: str = "oldest_first",
-        dtype=np.float32,
-    ) -> None:
-        super().__init__(
-            base_dim=3,
-            history_len=history_len,
-            history_order=history_order,
-            dtype=dtype,
-        )
+    base_dim = 3
 
     def compute(self, context: ObservationContext) -> np.ndarray:
         if context.base_lin_vel_w is None:
@@ -215,19 +232,7 @@ class BaseLinearVelocityObservation(ObservationBase):
 
 
 class BaseAngularVelocityObservation(ObservationBase):
-    def __init__(
-        self,
-        *,
-        history_len: int,
-        history_order: str = "oldest_first",
-        dtype=np.float32,
-    ) -> None:
-        super().__init__(
-            base_dim=3,
-            history_len=history_len,
-            history_order=history_order,
-            dtype=dtype,
-        )
+    base_dim = 3
 
     def compute(self, context: ObservationContext) -> np.ndarray:
         return np.asarray(context.gyro, dtype=self.dtype).reshape(-1)
@@ -244,20 +249,13 @@ class JointPositionObservation(ObservationBase):
         self,
         *,
         controlled_joint_indices: np.ndarray,
-        history_len: int,
         default_q: np.ndarray | None = None,
-        history_order: str = "oldest_first",
-        dtype=np.float32,
+        **kwargs,
     ) -> None:
         controlled_joint_indices = np.asarray(controlled_joint_indices, dtype=np.int64).reshape(-1)
-        super().__init__(
-            base_dim=controlled_joint_indices.size,
-            history_len=history_len,
-            history_order=history_order,
-            dtype=dtype,
-        )
+        super().__init__(base_dim=controlled_joint_indices.size, **kwargs)
         self.controlled_joint_indices = controlled_joint_indices
-        self.default_q = np.asarray(default_q, dtype=dtype) if default_q is not None else None
+        self.default_q = np.asarray(default_q, dtype=self.dtype) if default_q is not None else None
 
     def compute(self, context: ObservationContext) -> np.ndarray:
         q = np.asarray(context.q, dtype=self.dtype).reshape(-1)
@@ -272,18 +270,11 @@ class JointVelocityObservation(ObservationBase):
         self,
         *,
         controlled_joint_indices: np.ndarray,
-        history_len: int,
         use_position_difference: bool = False,
-        history_order: str = "oldest_first",
-        dtype=np.float32,
+        **kwargs,
     ) -> None:
         controlled_joint_indices = np.asarray(controlled_joint_indices, dtype=np.int64).reshape(-1)
-        super().__init__(
-            base_dim=controlled_joint_indices.size,
-            history_len=history_len,
-            history_order=history_order,
-            dtype=dtype,
-        )
+        super().__init__(base_dim=controlled_joint_indices.size, **kwargs)
         self.controlled_joint_indices = controlled_joint_indices
         self.use_position_difference = bool(use_position_difference)
         self._previous_q = None
@@ -300,20 +291,8 @@ class JointVelocityObservation(ObservationBase):
 class PreviousActionObservation(ObservationBase):
     """Action history is updated after ONNX inference, not from the sensor snapshot."""
 
-    def __init__(
-        self,
-        *,
-        action_dim: int,
-        history_len: int,
-        history_order: str = "oldest_first",
-        dtype=np.float32,
-    ) -> None:
-        super().__init__(
-            base_dim=action_dim,
-            history_len=history_len,
-            history_order=history_order,
-            dtype=dtype,
-        )
+    def __init__(self, *, action_dim: int, **kwargs) -> None:
+        super().__init__(base_dim=action_dim, **kwargs)
 
     def compute(self, context: ObservationContext) -> np.ndarray:
         return np.zeros(self.base_dim, dtype=self.dtype)
@@ -322,10 +301,7 @@ class PreviousActionObservation(ObservationBase):
         del context
 
     def record_action(self, action) -> None:
-        action_array = self._process_values(action)
-        if self.history_len > 1:
-            self.buffer[:-1] = self.buffer[1:]
-        self.buffer[-1] = action_array
+        self._append(self._process_values(action))
 
 
 # ---------- Observation Group Wrapper ----------

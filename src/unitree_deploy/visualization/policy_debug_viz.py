@@ -72,9 +72,15 @@ def policy_debug_viz_packet(policy, settings, command=None, *, command_input=Non
     elif policy is not None:
         for term in policy.observation.observations:
             if isinstance(term, CommandObservation) and term.base_dim == 3:
-                packet['velocity_command'] = np.clip(
+                target = np.clip(
                     np.asarray(command)[:3], term.command_min, term.command_max,
-                ).tolist()
+                )
+                stand = getattr(policy, 'stand_command', None)
+                if stand is not None:
+                    # Packed stand actors gate the target, leaving the joystick input intact.
+                    target *= stand.buffer[-1, 0]
+                    packet['velocity_frame'] = 'ground'
+                packet['velocity_command'] = target.tolist()
                 break
     return json.dumps(packet)
 
@@ -132,19 +138,25 @@ class PolicyDebugViz:
             return
         command = frame.get('velocity_command')
         if command is not None:
-            self._add_velocity_arrows(scene, command)
+            self._add_velocity_arrows(scene, command, frame.get('velocity_frame') == 'ground')
         if frame['active']:
             self._add_motion_ghost(scene, frame)
 
-    def _add_velocity_arrows(self, scene, command) -> None:
-        # Match mjlab's body-frame arrows, including yaw-rate arrows along local Z.
+    def _add_velocity_arrows(self, scene, command, ground_frame) -> None:
         data = self.live_data
         rotation = data.xmat[self.root_body].reshape(3, 3)
+        if ground_frame:
+            # Use the projected left axis as in training, even at 90 degrees pitch.
+            heading = np.arctan2(-rotation[0, 1], rotation[1, 1])
+            c, s = np.cos(heading), np.sin(heading)
+            rotation = np.array([[c, -s, 0.], [s, c, 0.], [0., 0., 1.]])
         start = data.xpos[self.root_body] + rotation @ np.asarray(self.velocity_config.offset)
         velocity = np.zeros(6)
         # XBODY measures the base-link origin, not the displaced center of mass.
         mujoco.mj_objectVelocity(self.model, data, mujoco.mjtObj.mjOBJ_XBODY,
-                                self.root_body, velocity, 1)
+                                self.root_body, velocity, not ground_frame)
+        if ground_frame:
+            velocity[3:5] = rotation[:2, :2].T @ velocity[3:5]
         arrows = (
             ([command[0], command[1], 0.], [.2, .2, .6, .6]),
             ([0., 0., command[2]], [.2, .6, .2, .6]),

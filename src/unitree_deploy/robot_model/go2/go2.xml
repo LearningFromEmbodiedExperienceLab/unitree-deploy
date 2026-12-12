@@ -3,7 +3,7 @@
 
   <default>
     <default class="go2">
-      <joint frictionloss="0.1" armature="0.001" />
+      <joint frictionloss="0.1" armature="0.02" />
     </default>
     <default class="visual">
       <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" />

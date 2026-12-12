@@ -35,7 +35,7 @@ GYRO_SENSOR_NAMES = ("imu_ang_vel", "imu_gyro")
 ACC_SENSOR_NAMES = ("imu_lin_acc", "imu_acc")
 
 # ---------- DDS Topics ----------
-GO_ROBOTS = frozenset({"b2", "go2", "b2z1"})  # robots that use unitree_go_msg_dds__LowCmd_
+GO_ROBOTS = frozenset({"b2", "go2", "go2w", "b2z1"})  # robots that use unitree_go_msg_dds__LowCmd_
 HG_ROBOTS = frozenset({"as2", "g1"})  # robots that use unitree_hg_msg_dds__LowCmd_
 HG_MODE_PR = 0
 HG_MODE_MACHINE = 0
@@ -56,12 +56,30 @@ WIRELESS_REMOTE_BUTTON_BITS = {
     "A": (3, 0),  # move to default pos
     "B": (3, 1),  # switch rl policy
     "X": (3, 2),  # damping
+    "Select": (2, 3),
+    "L1": (2, 1),
+    "L2": (2, 5),
+    "R1": (2, 0),
+    "R2": (2, 4),
+    "DPadUp": (3, 4),
+    "DPadRight": (3, 5),
+    "DPadDown": (3, 6),
+    "DPadLeft": (3, 7),
 }
 SIM_REMOTE_BUTTON_KEYS = {
     "enter": WIRELESS_REMOTE_BUTTON_BITS["A"],
     "b": WIRELESS_REMOTE_BUTTON_BITS["B"],
     "x": WIRELESS_REMOTE_BUTTON_BITS["X"],
     "\\": WIRELESS_REMOTE_BUTTON_BITS["Start"],
+    "0": WIRELESS_REMOTE_BUTTON_BITS["Select"],
+    "1": WIRELESS_REMOTE_BUTTON_BITS["DPadUp"],
+    "2": WIRELESS_REMOTE_BUTTON_BITS["DPadDown"],
+    "3": WIRELESS_REMOTE_BUTTON_BITS["DPadLeft"],
+    "4": WIRELESS_REMOTE_BUTTON_BITS["DPadRight"],
+    "5": WIRELESS_REMOTE_BUTTON_BITS["L1"],
+    "6": WIRELESS_REMOTE_BUTTON_BITS["L2"],
+    "7": WIRELESS_REMOTE_BUTTON_BITS["R1"],
+    "8": WIRELESS_REMOTE_BUTTON_BITS["R2"],
 }
 def sim_key_for_button(button: str) -> str:
     target_bit = WIRELESS_REMOTE_BUTTON_BITS[button]

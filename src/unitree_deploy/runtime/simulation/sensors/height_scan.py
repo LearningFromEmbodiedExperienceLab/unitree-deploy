@@ -41,7 +41,7 @@ class MujocoHeightScanSensor(MujocoSensor):
         if spec.body(self.body) is None:
             raise ValueError(f"height scan body {self.body!r} not found in the MuJoCo model")
 
-    def _capture_and_publish(
+    def capture_and_publish(
         self, model: mujoco.MjModel, data: mujoco.MjData, *, captured_at: float,
     ) -> bool:
         if self.ray_model is None:

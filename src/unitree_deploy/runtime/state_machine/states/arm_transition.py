@@ -15,6 +15,7 @@ from unitree_deploy.obs.base_obs import (
 from unitree_deploy.runtime.transport.reference_motion import MotionUnavailable, ReferenceStreamLost
 from ..filters import TargetEMA
 from .base import ControllerState
+from .policy import compute_policy_target
 
 
 def _arm_history(policy, context, arm_indices, previous_action) -> None:
@@ -28,13 +29,13 @@ def _arm_history(policy, context, arm_indices, previous_action) -> None:
             columns = [
                 i for i, joint in enumerate(term.controlled_joint_indices) if joint in arm_indices
             ]
-            values = term._compute_processed_current_obs(context)
+            values = term.processed_values(context)
         elif isinstance(term, PreviousActionObservation):
             columns = arm_actions
             values = previous_action
         else:
             continue
-        term.buffer[:, columns] = values[columns]
+        term.hold_columns(columns, values)
 
 
 class ArmTransitionState(ControllerState):
@@ -113,7 +114,7 @@ class ArmTransitionState(ControllerState):
                 self.motion_q = policy.first_reference_q()
                 if getattr(policy, "replacement_reference", None) is not None and policy.reference_window is not None:
                     # Keep the old actor active for the legs while the arms blend to the new pose.
-                    target = self.compute_policy_target(controller, policy, context)
+                    target = compute_policy_target(controller, policy, context)
                 else:
                     target = self.start_q
                     kp, kd = profile.kp_fixed_stand, profile.kd_fixed_stand
@@ -133,11 +134,11 @@ class ArmTransitionState(ControllerState):
                 policy.observation.prime(policy_context)
                 policy._observation_needs_prime = False
             _arm_history(policy, policy_context, self.arm_indices, self.arm_previous_action)
-            target = self.compute_policy_target(controller, policy, policy_context)
+            target = compute_policy_target(controller, policy, policy_context)
             # Inference records a new action; restore the frozen arm columns for the next tick.
             _arm_history(policy, policy_context, self.arm_indices, self.arm_previous_action)
         else:
-            target = self.compute_policy_target(controller, policy, context)
+            target = compute_policy_target(controller, policy, context)
 
         # Filter full-body velocity targets before blending the arms. Copy so arm
         # overrides and speed limiting cannot change the EMA's internal history.

@@ -1,0 +1,145 @@
+#
+# Go2W Foot Stand Policy (2026-12-12_20-52-28_newton_steel)
+#
+
+robot: go2w
+policy_class: ../wheeled_biped_stand_policy:WheeledBipedStandPolicy
+policy_path: "./policy.onnx"
+
+policy_step_dt: 0.02
+physics_dt: 0.005
+decimation: 4
+
+# Training and SDK order. LocoLab names the wheels *_foot_joint.
+obs_joint_order: &motors [
+  'FR_hip_joint', 'FR_thigh_joint', 'FR_calf_joint',
+  'FL_hip_joint', 'FL_thigh_joint', 'FL_calf_joint',
+  'RR_hip_joint', 'RR_thigh_joint', 'RR_calf_joint',
+  'RL_hip_joint', 'RL_thigh_joint', 'RL_calf_joint',
+  'FR_wheel_joint', 'FL_wheel_joint', 'RR_wheel_joint', 'RL_wheel_joint',
+]
+sdk_joint_order: *motors
+velocity_joint_names: &wheels [
+  'FR_wheel_joint', 'FL_wheel_joint', 'RR_wheel_joint', 'RL_wheel_joint',
+]
+
+# Default joint positions in sdk_joint_order.
+default_qpos: [
+  0.0, 0.8, -1.5,  # FR
+  0.0, 0.8, -1.5,  # FL
+  0.0, 0.8, -1.5,  # RR
+  0.0, 0.8, -1.5,  # RL
+  0.0, 0.0, 0.0, 0.0,  # wheels
+]
+
+# Free-leg offset packed into ONNX, in radians and obs_joint_order.
+transition_time_s: 1.5
+stand_qpos_offset: [
+  0.0, 1.3, -0.4,
+  0.0, 1.3, -0.4,
+  0.0, 0.0, 0.0,
+  0.0, 0.0, 0.0,
+  0.0, 0.0, 0.0, 0.0,
+]
+
+policy_input_name: "obs"
+policy_output_name: "actions"
+
+# Observation specs
+obs_use_scaled_prev_action: false
+obs_prime_on_reset: true
+obs_group_concat_mode: term_major
+observation_types:
+  base_ang_vel: "BaseAngularVelocityObservation"
+  projected_gravity: "ProjectedGravityObservation"
+  command: "CommandObservation"
+  stand_command: "ButtonToggleObservation"
+  joint_pos_rel: "JointPositionObservation"
+  joint_vel: "JointVelocityObservation"
+  prev_action: "PreviousActionObservation"
+
+observations:
+  - type: base_ang_vel
+    history_len: 5
+  - type: projected_gravity
+    history_len: 5
+  - type: command
+    history_len: 5
+    command_range:
+      - [-1.0, 1.0]  # lin_vel_x
+      - [0.0, 0.0]  # lin_vel_y
+      - [-1.0, 1.0]  # ang_vel_yaw
+  - type: stand_command
+    history_len: 5
+    params:
+      button: Select  # Sim key 0 toggles between four and two feet.
+      initial: false
+  - type: joint_pos_rel
+    history_len: 5
+    joint_names: &legs [
+      'FR_hip_joint', 'FR_thigh_joint', 'FR_calf_joint',
+      'FL_hip_joint', 'FL_thigh_joint', 'FL_calf_joint',
+      'RR_hip_joint', 'RR_thigh_joint', 'RR_calf_joint',
+      'RL_hip_joint', 'RL_thigh_joint', 'RL_calf_joint',
+    ]
+  - type: joint_vel
+    history_len: 5
+    joint_names: *legs
+  - type: joint_vel
+    history_len: 5
+    joint_names: *wheels
+  - type: prev_action
+    history_len: 5
+    joint_names: *legs
+  - type: prev_action
+    history_len: 5
+    joint_names: *wheels
+
+action_dim: 16
+action_clip: null
+action_joint_order: *motors
+
+# Action scales in sdk_joint_order.
+action_scale: [
+  0.125, 0.25, 0.25,  # FR
+  0.125, 0.25, 0.25,  # FL
+  0.125, 0.25, 0.25,  # RR
+  0.125, 0.25, 0.25,  # RL
+  8.0, 8.0, 8.0, 8.0,  # wheels
+]
+
+# Target bounds after scaling and offset, in rad for legs and rad/s for wheels.
+action_target_clip: [
+  &leg [-10, 10], *leg, *leg, *leg, *leg, *leg, *leg, *leg, *leg, *leg, *leg, *leg,
+  &wheel [-30.1, 30.1], *wheel, *wheel, *wheel
+]
+
+# RUN_POLICY_STATE gains in sdk_joint_order.
+kp_policy: &kp [
+  25.0, 25.0, 25.0,
+  25.0, 25.0, 25.0,
+  25.0, 25.0, 25.0,
+  25.0, 25.0, 25.0,
+  0.0, 0.0, 0.0, 0.0,
+]
+
+kd_policy: &kd [
+  0.5, 0.5, 0.5,
+  0.5, 0.5, 0.5,
+  0.5, 0.5, 0.5,
+  0.5, 0.5, 0.5,
+  0.5, 0.5, 0.5, 0.5,
+]
+
+# MOVE_TO_DEFAULT_STATE gains in sdk_joint_order.
+kp_fixed_stand: *kp
+kd_fixed_stand: *kd
+
+# DAMPING_STATE damping gains in sdk_joint_order.
+kd_damping: [
+  1.0, 1.0, 1.0,
+  1.0, 1.0, 1.0,
+  1.0, 1.0, 1.0,
+  1.0, 1.0, 1.0,
+  0.5, 0.5, 0.5, 0.5,
+]

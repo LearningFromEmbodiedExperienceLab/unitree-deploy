@@ -46,12 +46,19 @@ class JointCommandSender:
             position_term = kp * (target_q - self.q)
             limited = np.clip(position_term, self.torque_ranges[:, 0] - offset,
                               self.torque_ranges[:, 1] - offset)
-            # With zero stiffness, changing the target position cannot limit damping torque.
             adjust = (kp != 0) & (limited != position_term)
             safe_q = np.array(target_q, dtype=np.float64, copy=True)
             safe_q[adjust] = self.q[adjust] + limited[adjust] / kp[adjust]
+            # Velocity-controlled motors have no position term to adjust.
+            adjust_dq = (kp == 0) & (kd != 0) & (limited != 0)
+            if adjust_dq.any():
+                target_dq = np.array(target_dq, dtype=np.float64, copy=True)
+                target_dq[adjust_dq] += limited[adjust_dq] / kd[adjust_dq]
         self._write_joint_cmd(safe_q, target_dq, kp, kd, tau_ff, enable)
 
     def _send_explicit_torque(self, target_q, target_dq, kp, kd, tau_ff, enable):
-        torque = self._compute_explicit_torque(target_q, target_dq, kp, kd, tau_ff)
+        with self.lock:
+            torque = clipped_pd_torque(
+                target_q, target_dq, kp, kd, self.q, self.dq, tau_ff, self.torque_ranges,
+            )
         self._write_joint_cmd(self.zero, self.zero, self.zero, self.zero, torque, enable)

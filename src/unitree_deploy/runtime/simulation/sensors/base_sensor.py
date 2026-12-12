@@ -25,12 +25,12 @@ class MujocoSensor(ABC):
         elif 0 <= elapsed < self.period - 1e-9:
             return
 
-        if self._capture_and_publish(model, data, captured_at=now):
+        if self.capture_and_publish(model, data, captured_at=now):
             self._last_sim_time = data.time
             self._last_publish = now
 
     @abstractmethod
-    def _capture_and_publish(
+    def capture_and_publish(
         self, model: mujoco.MjModel, data: mujoco.MjData, *, captured_at: float,
     ) -> bool:
         """Capture and publish a frame. Return False to retry at the next update."""

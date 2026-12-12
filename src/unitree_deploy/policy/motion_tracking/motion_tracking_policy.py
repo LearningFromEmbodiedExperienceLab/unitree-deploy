@@ -210,21 +210,15 @@ class MotionTrackingPolicy(BasePolicy):
         else:
             self._update_external_reference(context)
 
-        if self._observation_needs_prime:
-            self.observation.prime(context)
-            self._observation_needs_prime = False
-        else:
-            self.observation.update(context)
-        obs = self.observation.compute().astype(np.float32, copy=False)
+        obs = self._compute_observation(context)
         if not embedded and not np.isfinite(obs).all():
             raise MotionUnavailable("Reference tracking observation contains nonfinite values")
         self.action[:] = self._infer_action(obs)
         if not np.isfinite(self.action).all():
             raise MotionUnavailable("Reference tracking actor produced nonfinite actions")
-        if self.action_clip is not None:
-            np.clip(self.action, -self.action_clip, self.action_clip, out=self.action)
-        previous = self.action * self.action_scaling if self.obs_use_scaled_prev_action else self.action
-        self.previous_action_observation.record_action(previous)
+        # Tracking actors observe the clipped action on the next step.
+        self._clip_action()
+        self._record_previous_action()
 
         base = self.default_joint_pos_action
         if self.config.get("use_reference_residual", False):
@@ -393,6 +387,7 @@ class MotionTrackingPolicy(BasePolicy):
             self.ghost_translation = (context.base_pos_w - self.robot_heading_offset.inv().apply(root))[:2]
 
     def close(self):
+        super().close()
         if self.reference_source == "external" and self.clip is None:
             self._stop_playback()
             self.motion.close()

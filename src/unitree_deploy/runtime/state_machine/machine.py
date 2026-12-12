@@ -74,6 +74,13 @@ class ControllerStateMachine:
             if next_state and self.transition(next_state):
                 return
 
-        next_state = state.step(self.controller)
+        has_button_slot = hasattr(self.controller, "step_pressed_buttons")
+        if has_button_slot:
+            self.controller.step_pressed_buttons = frozenset(pressed_buttons)
+        try:
+            next_state = state.step(self.controller)
+        finally:
+            if has_button_slot:
+                self.controller.step_pressed_buttons = frozenset()
         if next_state:
             self.transition(next_state)

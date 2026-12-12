@@ -13,7 +13,7 @@ from unitree_deploy.sensors.realsense import RealSenseCaptureConfig
 from unitree_deploy.visualization.mujoco_scene import RealSenseCameraConfig, RobotScene
 from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
 from unitree_sdk2py.idl.unitree_go.msg.dds_ import SportModeState_
-from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
+from unitree_deploy.runtime.transport.dds import resolve_low_level_dds
 from unitree_sdk2py.utils.thread import RecurrentThread
 
 from ..utils.yaml_utils import load_yaml
@@ -88,7 +88,7 @@ class RobotStateVisualizer:
             real_sense_configs=self.build_camera_configs(),
         )
 
-        self.lowstate_subscriber = ChannelSubscriber(self.lowstate_topic, LowState_)
+        self.lowstate_subscriber = ChannelSubscriber(self.lowstate_topic, resolve_low_level_dds(self.config.robot.name).lowstate_type)
         self.lowstate_subscriber.Init(self.LowStateHandler, 10)
         if self.use_odom and self.base_qpos_adr is not None:
             self.odomstate_subscriber = ChannelSubscriber(self.odom_topic, SportModeState_)
@@ -195,7 +195,7 @@ class RobotStateVisualizer:
         self.timer = RecurrentThread(interval=0.05, target=self.Visualize, name="visualize")
         self.timer.Start()
 
-    def LowStateHandler(self, msg: LowState_) -> None:
+    def LowStateHandler(self, msg) -> None:
         if self.data is None:
             return
 

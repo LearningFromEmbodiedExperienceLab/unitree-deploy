@@ -46,7 +46,7 @@ class MujocoDepthSensor(MujocoSensor):
             raise ValueError(f"depth camera body {self.body!r} not found in the MuJoCo model")
         body.add_camera(name=self.name, pos=self.position, quat=self.quat, fovy=self.fovy)
 
-    def _capture_and_publish(
+    def capture_and_publish(
         self, model: mujoco.MjModel, data: mujoco.MjData, *, captured_at: float,
     ) -> bool:
         if self.renderer is None:

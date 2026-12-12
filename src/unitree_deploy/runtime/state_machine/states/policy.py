@@ -12,6 +12,17 @@ from ..filters import TargetEMA
 from .base import ControllerState
 
 
+def compute_policy_target(controller, policy, context) -> np.ndarray:
+    target = policy.compute_target_q(context)
+    controller.last_policy_command[:] = context.command
+    for spec, term in zip(policy.config.get("observations", ()), policy.observation.observations):
+        if spec["type"] == "command" and controller.last_command_input is None:
+            controller.last_command_input = term.buffer[-1].astype(np.float32)
+        elif getattr(term, "toggled", False):
+            controller.log(f"{spec['type']} -> {float(term.buffer[-1, 0]):g} ({term.button})")
+    return target
+
+
 class PolicyState(ControllerState):
     state_type = "policy"
 
@@ -66,12 +77,9 @@ class PolicyState(ControllerState):
             controller.log("tracking odometry missing or stale; returning to damping")
             return DAMPING_STATE
         try:
-            policy_target_q = self.compute_policy_target(controller, profile.policy, observation)
-        except MotionUnavailable as exc:
+            policy_target_q = compute_policy_target(controller, profile.policy, observation)
+        except (MotionUnavailable, ObservationUnavailable) as exc:
             return self.on_motion_unavailable(controller, exc)
-        except ObservationUnavailable as exc:
-            controller.log(f"{exc}; returning to damping")
-            return self.next_for_button("X") or DAMPING_STATE
         # Smooth joint targets only; actor history and the motion cursor advance normally.
         waiting_for_ema = not self.has_reference or self.entry_ema.remaining
         reference_lost = getattr(profile.policy, "reference_lost", False)
@@ -97,11 +105,14 @@ class PolicyState(ControllerState):
                 self.entry_arm_target, policy_target_q[self.entry_arm_indices], atol=1e-6, rtol=0
             )
             self.entry_arm_limited = self.entry_ema.remaining > 0 or not caught_up
-        controller.send_joint_cmd(
-            controller.reorder_policy_to_sdk(target_q),
-            profile.kp_policy,
-            profile.kd_policy,
-        )
+        target_sdk = controller.reorder_policy_to_sdk(target_q)
+        target_dq = getattr(profile.policy, "target_dq", None)
+        if target_dq is None:
+            controller.send_joint_cmd(target_sdk, profile.kp_policy, profile.kd_policy)
+        else:
+            controller.send_joint_cmd(
+                target_sdk, profile.kp_policy, profile.kd_policy, target_dq=target_dq[profile.obs_to_sdk]
+            )
         if getattr(profile.policy, "replacement_reference", None) is not None:
             return self.transitions.get("reference_ready")
         if getattr(profile.policy, "motion_finished", False):

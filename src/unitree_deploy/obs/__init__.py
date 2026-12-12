@@ -1,6 +1,7 @@
 from .base_obs import (
     BaseAngularVelocityObservation,
     BaseLinearVelocityObservation,
+    ButtonToggleObservation,
     CommandObservation,
     JointPositionObservation,
     JointVelocityObservation,
@@ -15,6 +16,7 @@ from .base_obs import (
 __all__ = [
     "BaseAngularVelocityObservation",
     "BaseLinearVelocityObservation",
+    "ButtonToggleObservation",
     "CommandObservation",
     "JointPositionObservation",
     "JointVelocityObservation",

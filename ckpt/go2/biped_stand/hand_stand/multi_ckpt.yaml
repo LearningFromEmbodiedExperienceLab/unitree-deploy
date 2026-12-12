@@ -1,0 +1,13 @@
+default: vanilla_ppo_flat
+
+ckpts:
+  vanilla_ppo_flat: "../../vanilla_ppo_flat"
+  hand_stand: "."
+
+# Select (sim key 0) toggles stand_command within hand_stand.
+switch:
+  enabled: true
+  button: B
+  order: [vanilla_ppo_flat, hand_stand]
+  only_when: [run_policy]
+  on_switch: null

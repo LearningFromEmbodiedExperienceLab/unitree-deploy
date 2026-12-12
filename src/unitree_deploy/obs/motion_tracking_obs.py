@@ -78,8 +78,7 @@ class MotionCommandObservation(ObservationBase):
 
 
 class MotionAnchorPositionObservation(ObservationBase):
-    def __init__(self, *, history_len, history_order="oldest_first", dtype=np.float32):
-        super().__init__(base_dim=3, history_len=history_len, history_order=history_order, dtype=dtype)
+    base_dim = 3
 
     def compute(self, context):
         if context.base_pos_w is None:
@@ -90,8 +89,7 @@ class MotionAnchorPositionObservation(ObservationBase):
 
 
 class MotionAnchorOrientationObservation(ObservationBase):
-    def __init__(self, *, history_len, history_order="oldest_first", dtype=np.float32):
-        super().__init__(base_dim=6, history_len=history_len, history_order=history_order, dtype=dtype)
+    base_dim = 6
 
     def compute(self, context):
         policy = self.policy

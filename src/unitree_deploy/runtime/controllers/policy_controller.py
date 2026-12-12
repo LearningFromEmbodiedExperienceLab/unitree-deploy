@@ -1,18 +1,14 @@
-import signal
-import threading
 import time
 
 import numpy as np
 from unitree_deploy.config.defaults import (
     CONTROLLER_STATE_TOPIC,
-    DAMPING_STATE,
     HG_MODE_MACHINE,
     HG_MODE_PR,
     ODOM_TOPIC,
     RUN_POLICY_STATE,
     SIM_PAUSE_TOPIC,
     SIM_SPEED_TOPIC,
-    WIRELESS_REMOTE_BUTTON_BITS,
     sim_key_for_button,
 )
 from unitree_deploy.obs.base_obs import ObservationContext
@@ -21,19 +17,12 @@ from unitree_deploy.visualization.policy_debug_viz import POLICY_DEBUG_VIZ_TOPIC
 from unitree_deploy.utils.yaml_utils import load_yaml
 from unitree_sdk2py.idl.std_msgs.msg.dds_ import String_
 from unitree_deploy.runtime.controllers.checkpoints import PolicyManager, RuntimeConfig
-from unitree_deploy.runtime.torque import JointCommandSender, clipped_pd_torque
-from unitree_deploy.runtime.timing import LoopTimer
-from unitree_deploy.runtime.transport.remote import RemoteCommand
+from unitree_deploy.runtime.controllers.base_controller import BaseController
 from unitree_deploy.runtime.state_machine import (
-    ControllerStateMachine,
     load_state_machine_config,
     resolve_state_machine_path,
 )
 from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
-from unitree_sdk2py.core.channel import (
-    ChannelPublisher,
-    ChannelSubscriber,
-)
 from unitree_sdk2py.utils.crc import CRC
 from unitree_deploy.runtime.transport.dds import resolve_low_level_dds
 from unitree_deploy.utils.terminal_status import ComponentConsole
@@ -50,7 +39,7 @@ def status(fields) -> None:
     console.status(fields)
 
 
-class Controller(JointCommandSender):
+class Controller(BaseController):
     """Real-time Unitree controller shared by sim and real deployment.
 
     Data flow:
@@ -58,7 +47,7 @@ class Controller(JointCommandSender):
     """
 
     def __init__(self, config: RuntimeConfig):
-        self.config = config
+        self.log = log
         self.ckpt_dir = config.ckpt_dir.expanduser().resolve()
         self.policy_manager = PolicyManager.load(
             self.ckpt_dir, config.multi_ckpt, motion_path=config.motion_path, providers=config.providers,
@@ -70,25 +59,10 @@ class Controller(JointCommandSender):
 
         self.lowcmd_topic = self.dds.lowcmd_topic
         self.lowstate_topic = self.dds.lowstate_topic
-        self.sdk_joint_order = list(self.active_profile.sdk_joint_order)
-        self.obs_joint_order = list(self.active_profile.obs_joint_order)
-        self.num_joints = len(self.sdk_joint_order)
+        super().__init__(config, self.robot, self.active_profile.policy.policy_step_dt, target_dtype=np.float32)
         self.raw_command = self.active_profile.command_default.copy()
-        self.configure_joint_commands(self.robot, self.sdk_joint_order)
-        self.zero = np.zeros(self.num_joints, dtype=np.float64)
-        self.target_sdk = np.zeros(self.num_joints, dtype=np.float32)
-
-        self.lock = threading.Lock()
-        self.alive = True
-        self.cleanup_done = False
-        self.has_low_state = False
         self.mode_machine = HG_MODE_MACHINE
         self.mode_pr = HG_MODE_PR
-        self.state = DAMPING_STATE
-        self.state_enter_t = time.perf_counter()
-
-        self.q = np.zeros(self.num_joints, dtype=np.float64)
-        self.dq = np.zeros(self.num_joints, dtype=np.float64)
         self.quat = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.gyro = np.zeros(3, dtype=np.float64)
         self.torso_quat = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
@@ -100,71 +74,44 @@ class Controller(JointCommandSender):
         self.command = self.active_profile.command_default.copy()
         self.last_policy_command = self.active_profile.command_default.copy()
         self.last_command_input: np.ndarray | None = None
-        self.remote = RemoteCommand()
-        self.log = log
+        self.step_pressed_buttons: frozenset[str] = frozenset()
 
         if config.mode == "real":
             self.enter_debug_mode()
 
         state_machine_base = config.multi_ckpt.parent if config.multi_ckpt else self.ckpt_dir
-        state_machine_path = resolve_state_machine_path(state_machine_base, config.state_machine)
-        state_machine_config = load_state_machine_config(state_machine_path)
-        self.state_machine_path = state_machine_path
-
-        self.low_cmd = self.dds.make_lowcmd()
-        self.crc = CRC()
-        self.lowstate_sub = ChannelSubscriber(self.lowstate_topic, self.dds.lowstate_type)
-        self.lowstate_sub.Init(self.on_lowstate, 1)
-        self.secondary_imu_sub = None
-        if any(profile.uses_secondary_imu for profile in self.policy_manager.profiles.values()):
-            if self.dds.secondary_imu_topic is None or self.dds.secondary_imu_type is None:
-                raise ValueError(f"robot {self.robot!r} does not provide a secondary torso IMU")
-            self.secondary_imu_sub = ChannelSubscriber(
-                self.dds.secondary_imu_topic,
-                self.dds.secondary_imu_type,
-            )
-            self.secondary_imu_sub.Init(self.on_secondary_imu, 1)
-        self.odom_sub = None
-        # Sim references need the entry position even when the actor does not use odometry.
-        if config.mode == "sim" or any(
-            getattr(profile.policy, "requires_odometry", False)
-            for profile in self.policy_manager.profiles.values()
-        ):
-            from unitree_sdk2py.idl.unitree_go.msg.dds_ import SportModeState_
-
-            self.odom_sub = ChannelSubscriber(ODOM_TOPIC, SportModeState_)
-            self.odom_sub.Init(self.on_odometry, 1)
-        self.lowcmd_pub = ChannelPublisher(self.lowcmd_topic, self.dds.lowcmd_type)
-        self.lowcmd_pub.Init()
-
-        self.controller_state_pub = None
-        if config.mode == "sim":
-            self.controller_state_pub = ChannelPublisher(CONTROLLER_STATE_TOPIC, String_)
-            self.controller_state_pub.Init()
-
+        self.state_machine_path = resolve_state_machine_path(state_machine_base, config.state_machine)
+        state_machine_config = load_state_machine_config(self.state_machine_path)
+        self._init_dds()
+        self.init_state_machine(state_machine_config, CONTROLLER_STATE_TOPIC)
+        self.simulation_paused = config.mode == "sim"
+        self.simulation_pause_started = time.perf_counter() if self.simulation_paused else None
         self.policy_debug_viz_pub = None
         self.motion_ghost_settings = {}
         if config.mode == "sim":
             if config.multi_ckpt is not None:
                 self.motion_ghost_settings = load_yaml(config.multi_ckpt).get("motion_ghost") or {}
-            self.policy_debug_viz_pub = ChannelPublisher(POLICY_DEBUG_VIZ_TOPIC, String_)
-            self.policy_debug_viz_pub.Init()
+            self.policy_debug_viz_pub = self.publisher(POLICY_DEBUG_VIZ_TOPIC, String_)
+            self.subscribe(SIM_PAUSE_TOPIC, String_, self.on_simulation_pause)
+            self.subscribe(SIM_SPEED_TOPIC, String_, self.on_simulation_speed)
 
-        signal.signal(signal.SIGINT, self.close)
-        signal.signal(signal.SIGTERM, self.close)
+    def _init_dds(self) -> None:
+        self.low_cmd = self.dds.make_lowcmd()
+        self.crc = CRC()
+        self.lowstate_sub = self.subscribe(self.lowstate_topic, self.dds.lowstate_type, self.on_lowstate)
+        if any(profile.uses_secondary_imu for profile in self.policy_manager.profiles.values()):
+            if self.dds.secondary_imu_topic is None or self.dds.secondary_imu_type is None:
+                raise ValueError(f"robot {self.robot!r} does not provide a secondary torso IMU")
+            self.subscribe(self.dds.secondary_imu_topic, self.dds.secondary_imu_type, self.on_secondary_imu)
+        # Sim references need the entry position even when the actor does not use odometry.
+        if self.config.mode == "sim" or any(
+            getattr(profile.policy, "requires_odometry", False)
+            for profile in self.policy_manager.profiles.values()
+        ):
+            from unitree_sdk2py.idl.unitree_go.msg.dds_ import SportModeState_
 
-        self.state_machine = ControllerStateMachine(self, state_machine_config)
-        self.state = self.state_machine.current_name
-        self.simulation_paused = config.mode == "sim"
-        self.simulation_pause_started = time.perf_counter() if self.simulation_paused else None
-        self.simulation_speed = 1.0
-        self.simulation_speed_sub = None
-        self.simulation_pause_sub = None
-        if config.mode == "sim":
-            self.simulation_pause_sub = ChannelSubscriber(SIM_PAUSE_TOPIC, String_)
-            self.simulation_pause_sub.Init(self.on_simulation_pause, 1)
-            self.simulation_speed_sub = ChannelSubscriber(SIM_SPEED_TOPIC, String_)
-            self.simulation_speed_sub.Init(self.on_simulation_speed, 1)
+            self.subscribe(ODOM_TOPIC, SportModeState_, self.on_odometry)
+        self.lowcmd_pub = self.publisher(self.lowcmd_topic, self.dds.lowcmd_type)
 
     @property
     def active_profile(self):
@@ -174,9 +121,9 @@ class Controller(JointCommandSender):
     def active_profile_name(self) -> str:
         return self.policy_manager.active_name
 
-    def reorder_policy_to_sdk(self, value: np.ndarray) -> np.ndarray:
-        np.take(value, self.active_profile.obs_to_sdk, out=self.target_sdk)
-        return self.target_sdk
+    @property
+    def obs_joint_order(self):
+        return self.active_profile.obs_joint_order
 
     def update_command_from_remote(self) -> None:
         profile = self.active_profile
@@ -258,8 +205,9 @@ class Controller(JointCommandSender):
     def observation(self) -> ObservationContext:
         with self.lock:
             profile = self.active_profile
-            q = self.q[profile.sdk_to_obs].copy()
-            dq = self.dq[profile.sdk_to_obs].copy()
+            # Integer indexing copies the joint snapshot into observation order.
+            q = self.q[profile.sdk_to_obs]
+            dq = self.dq[profile.sdk_to_obs]
             if profile.uses_secondary_imu:
                 quat = self.torso_quat.copy()
                 gyro = self.torso_gyro.copy()
@@ -280,13 +228,10 @@ class Controller(JointCommandSender):
                 command=self.command.copy(),
                 base_pos_w=self.base_pos_w.copy() if odom_fresh else None,
                 base_lin_vel_w=self.base_lin_vel_w.copy() if odom_fresh else None,
+                pressed_buttons=getattr(self, "step_pressed_buttons", frozenset()),
             )
 
     # ----- State-machine controls -----
-
-    def button_pressed(self, name: str) -> bool:
-        with self.lock:
-            return self.remote.button_pressed(name)
 
     def transition(self, state: str, *, force: bool = False) -> None:
         self.state_machine.transition(state, force=force)
@@ -297,50 +242,36 @@ class Controller(JointCommandSender):
             self.active_profile.policy.reset()
 
     def activate_policy(self, name: str) -> None:
-        """Select a profile from a configured state, without manual switch restrictions."""
-        if name == self.active_profile_name:
-            return
+        """A configured state may select a profile without manual switch restrictions."""
+        if name != self.active_profile_name:
+            self._activate(name)
+
+    def _activate(self, name: str | None) -> None:
         with self.lock:
-            profile = self.policy_manager.switch_to(name)
-            self.obs_joint_order = list(profile.obs_joint_order)
+            manager = self.policy_manager
+            profile = manager.switch_next() if name is None else manager.switch_to(name)
             self.update_command_from_remote()
-        log(f"policy -> {name} ({profile.policy_yaml_path})")
+        log(f"policy -> {profile.name} ({profile.policy_yaml_path})")
 
-    def switch_to_policy(self, name: str) -> bool:
+    def switch_to_policy(self, name: str | None) -> bool:
+        switch = self.policy_manager.switch
         if name == self.active_profile_name:
             return False
-        if self.state not in self.policy_manager.switch.only_when:
-            allowed = ", ".join(sorted(self.policy_manager.switch.only_when))
-            log(f"policy switch ignored in state={self.state}; allowed states: {allowed}")
+        allowed = (self.policy_manager.switch_allowed(self.state) if name is None
+                   else self.state in switch.only_when)
+        if not allowed:
+            states = ", ".join(sorted(switch.only_when))
+            log(f"policy switch ignored in state={self.state}; allowed states: {states}")
             return False
-
-        self.activate_policy(name)
-        if self.policy_manager.switch.on_switch:
-            self.transition(self.policy_manager.switch.on_switch, force=True)
+        self._activate(name)
+        if switch.on_switch:
+            self.transition(switch.on_switch, force=True)
         return True
 
     def switch_to_next_policy(self) -> bool:
-        if not self.policy_manager.switch_allowed(self.state):
-            allowed = ", ".join(sorted(self.policy_manager.switch.only_when))
-            log(f"policy switch ignored in state={self.state}; allowed states: {allowed}")
-            return False
-
-        with self.lock:
-            profile = self.policy_manager.switch_next()
-            self.obs_joint_order = list(profile.obs_joint_order)
-            self.update_command_from_remote()
-        log(f"policy -> {profile.name} ({profile.policy_yaml_path})")
-        if self.policy_manager.switch.on_switch:
-            self.transition(self.policy_manager.switch.on_switch, force=True)
-        return True
+        return self.switch_to_policy(None)
 
     # ----- DDS output -----
-
-    def _compute_explicit_torque(self, target_q, target_dq, kp, kd, tau_ff):
-        with self.lock:
-            return clipped_pd_torque(
-                target_q, target_dq, kp, kd, self.q, self.dq, tau_ff, self.torque_ranges,
-            )
 
     def _write_joint_cmd(self, target_q, target_dq, kp, kd, tau_ff, enable):
         if self.dds.has_mode_fields:
@@ -409,10 +340,18 @@ class Controller(JointCommandSender):
                 if self.policy_manager.switch.enabled
                 else ""
             )
+            toggle_hints = "".join(
+                f", {sim_key_for_button(term.button)} -> {term.button} ({spec['type']})"
+                for spec, term in zip(
+                    self.active_profile.policy.config.get("observations", ()),
+                    self.active_profile.policy.observation.observations,
+                )
+                if hasattr(term, "button")
+            )
             log(
                 f"sim keymap: {sim_key_for_button('A')} -> A, "
                 f"{sim_key_for_button('Start')} -> Start, "
-                f"{sim_key_for_button('X')} -> Damping{switch_hint}, R -> reset sim"
+                f"{sim_key_for_button('X')} -> Damping{switch_hint}{toggle_hints}, R -> reset sim"
             )
         if self.state_machine_path is None:
             control_hint = "A: damping/policy -> default pose, Start: default pose -> run policy, X: damping"
@@ -421,72 +360,29 @@ class Controller(JointCommandSender):
             log(control_hint)
         log("waiting for lowstate...")
 
-        timer = LoopTimer(float(self.active_profile.policy.policy_step_dt))
-        last_log = time.perf_counter()
+        super().spin()
 
-        while self.alive:
-            with self.lock:
-                lowstate_ready = self.has_low_state
-                imu_ready = not self.active_profile.uses_secondary_imu or self.has_torso_imu
-                ready = lowstate_ready and imu_ready
-            if ready:
-                self.step()
-            if self.controller_state_pub is not None:
-                self.controller_state_pub.Write(String_(self.state))
+    def state_ready(self) -> bool:
+        with self.lock:
+            return self.has_low_state and (not self.active_profile.uses_secondary_imu or self.has_torso_imu)
 
-            now = time.perf_counter()
-            if now - last_log >= 1.0:
-                command = self.last_command_input
-                command_text = "--" if command is None else " ".join(f"{value:+.2f}" for value in command)
-                state_style = "green" if self.state == RUN_POLICY_STATE else "yellow"
-                status(
-                    [
-                        ("state", self.state, state_style),
-                        ("policy", self.active_profile_name, "cyan"),
-                        ("cmd", command_text, "white"),
-                        (
-                            "lowstate",
-                            "yes" if lowstate_ready else "no",
-                            "green" if lowstate_ready else "red",
-                        ),
-                        (
-                            "imu",
-                            (self.active_profile.imu_source or "lowstate")
-                            if imu_ready
-                            else "waiting for torso",
-                            "green" if imu_ready else "red",
-                        ),
-                    ]
-                )
-                last_log = now
-            # Each tracking inference advances one reference frame at this same rate.
-            timer.sleep(self.simulation_speed)
+    def report_status(self, ready: bool) -> None:
+        command = self.last_command_input
+        command_text = "--" if command is None else " ".join(f"{value:+.2f}" for value in command)
+        imu_ready = not self.active_profile.uses_secondary_imu or self.has_torso_imu
+        imu = (self.active_profile.imu_source or "lowstate") if imu_ready else "waiting for torso"
+        status([
+            ("state", self.state, "green" if self.state == RUN_POLICY_STATE else "yellow"),
+            ("policy", self.active_profile_name, "cyan"),
+            ("cmd", command_text, "white"),
+            ("lowstate", "yes" if self.has_low_state else "no", "green" if self.has_low_state else "red"),
+            ("imu", imu, "green" if imu_ready else "red"),
+        ])
 
-    def close(self, *_args) -> None:
-        self.alive = False
-
-    def cleanup(self) -> None:
-        if self.cleanup_done:
-            return
-        self.cleanup_done = True
-        self.alive = False
+    def close_resources(self) -> None:
         console.stop()
-        self.lowstate_sub.Close()
-        if self.simulation_pause_sub is not None:
-            self.simulation_pause_sub.Close()
-        if self.simulation_speed_sub is not None:
-            self.simulation_speed_sub.Close()
-        if self.secondary_imu_sub is not None:
-            self.secondary_imu_sub.Close()
-        if self.odom_sub is not None:
-            self.odom_sub.Close()
         for profile in self.policy_manager.profiles.values():
-            close = getattr(profile.policy, "close", None)
-            if close is not None:
-                close()
-        self.lowcmd_pub.Close()
-        if self.controller_state_pub is not None:
-            self.controller_state_pub.Close()
+            profile.policy.close()
         if self.policy_debug_viz_pub is not None:
             self.policy_debug_viz_pub.Write(String_(policy_debug_viz_packet(None, self.motion_ghost_settings)))
             self.policy_debug_viz_pub.Close()

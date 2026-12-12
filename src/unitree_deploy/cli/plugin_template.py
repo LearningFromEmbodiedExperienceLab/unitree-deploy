@@ -6,69 +6,29 @@ from pathlib import Path
 from unitree_deploy.robot_model.robot_config import DEFAULT_ROBOT, available_robots
 
 
-CUSTOM_POLICY = '''from __future__ import annotations
-
-from collections.abc import Sequence
-from pathlib import Path
-
-import numpy as np
-
-from unitree_deploy.obs.base_obs import ObservationBase, ObservationContext
-from unitree_deploy.policy.base_policy import BasePolicy, ObservationRegistry
+CUSTOM_POLICY = '''from unitree_deploy.policy.base_policy import BasePolicy
 
 
 class CustomPolicy(BasePolicy):
-    """Only needed when BasePolicy action logic is not enough."""
+    """Override _infer_action for extra ONNX inputs or _compute_action_targets for custom joints."""
 
-    def __init__(
-        self,
-        policy_yaml_path: str | Path,
-        *,
-        providers: Sequence[str] | None = None,
-        observation_types: ObservationRegistry | None = None,
-    ) -> None:
-        super().__init__(
-            policy_yaml_path,
-            providers=providers,
-            observation_types=observation_types,
-        )
-
-    def reset(self) -> None:
-        """Override when the policy has extra recurrent/internal state."""
-
-        super().reset()
-
-    def _build_observation(self, observation_spec: dict) -> ObservationBase:
-        """Override only for special constructor wiring not expressible in YAML."""
-
-        return super()._build_observation(observation_spec)
-
-    def compute_target_q(self, context: ObservationContext) -> np.ndarray:
-        """Override to customize inference or action post-processing."""
-
-        return super().compute_target_q(context)
+    def _infer_action(self, obs_vector):
+        return super()._infer_action(obs_vector)
 '''
 
 
-CUSTOM_OBSERVATIONS = '''from __future__ import annotations
+CUSTOM_OBSERVATIONS = '''import numpy as np
 
-import numpy as np
-
-from unitree_deploy.obs.base_obs import ObservationBase, ObservationContext
+from unitree_deploy.obs import ObservationBase, ObservationContext
 
 
 class CustomObservation(ObservationBase):
-    """Example observation term.
+    """Return one raw frame. The base class handles scale, clip and history."""
 
-    Replace this with the tensors expected by your exported policy.
-    """
-
-    def __init__(self, *, history_len: int) -> None:
-        super().__init__(base_dim=3, history_len=history_len)
+    base_dim = 3
 
     def compute(self, context: ObservationContext) -> np.ndarray:
-        return np.asarray(context.command, dtype=self.dtype).reshape(3)
-
+        return context.command
 '''
 
 

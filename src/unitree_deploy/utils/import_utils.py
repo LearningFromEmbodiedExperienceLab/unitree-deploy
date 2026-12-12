@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -25,9 +26,40 @@ def search_path(path: Path):
 
 
 def import_module(module_name: str, search_dir: Path) -> ModuleType:
-    """Import *module_name* with *search_dir* temporarily on ``sys.path``."""
+    """Give checkpoint-local Python files distinct identities across deployments."""
+    path = search_dir / f"{module_name}.py"
     with search_path(search_dir):
-        return importlib.import_module(module_name)
+        if not path.is_file():
+            return importlib.import_module(module_name)
+
+        # Key by resolved path so symlinks to a shared policy reuse its class.
+        key = f"_unitree_plugin_{path.resolve()}"
+        if key in sys.modules:
+            return sys.modules[key]
+
+        # Support bare sibling imports such as "from biped_stand_policy import ...".
+        # Remove their temporary names before loading the next checkpoint.
+        siblings = {
+            p.stem: f"_unitree_plugin_{p.resolve()}"
+            for p in search_dir.glob("*.py") if p.stem not in sys.modules
+        }
+        for name, sibling in siblings.items():
+            if sibling in sys.modules:
+                sys.modules[name] = sys.modules[sibling]
+
+        spec = importlib.util.spec_from_file_location(key, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[key] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            del sys.modules[key]
+            raise
+        finally:
+            for name, sibling in siblings.items():
+                if name in sys.modules:
+                    sys.modules[sibling] = sys.modules.pop(name)
+        return module
 
 
 def import_symbol(spec: str, search_dir: Path):
