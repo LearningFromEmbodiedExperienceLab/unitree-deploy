@@ -167,7 +167,19 @@ web-policy --robot g1 --ckpt /home/syw/.gitrepos/unitree-deploy/ckpt/g1/vanilla_
 unitree-controller --mode real --net <interface> --ckpt ckpt/g1/vanilla_ppo_flat
 ```
 
-仿真和真机的主控制器、Z1 控制器均默认使用电机端 PD，主机原样发送前馈力矩，并根据最近的关节反馈限制目标位置，使有位置增益的关节在该反馈状态下的预计总力矩落入模型限值。位置增益为零时，调整目标位置无法限制阻尼力矩。实际力矩取决于电机执行时的状态。加上 `--explicit-torque` 后，主机按控制周期计算 PD 加前馈总力矩，按模型 XML 中每个电机的 `ctrlrange` 限幅，并将下发的 PD 增益置零。仿真默认由 MuJoCo 原生执行器在物理步内计算 PD 并限制输出力矩。控制器加上 `--explicit-torque` 时，仿真桥在两条控制命令之间保持收到的力矩。
+仿真和真机的主控制器、Z1 控制器都从当前策略的 `policy.yaml` 读取上位机力矩限幅配置。以下 Go2 示例使用正负对称的限值，单位为 Nm。
+
+```yaml
+clip_torque: true
+torque_limits:
+  '.*_hip_joint': 23.7
+  '.*_thigh_joint': 23.7
+  '.*_calf_joint': 30.0
+```
+
+两个字段都省略时默认不限幅。只写 `torque_limits` 即可启用限幅。显式设置 `clip_torque: true` 时必须提供 `torque_limits`。每个 SDK 关节名必须完整匹配且仅匹配一条正则表达式，限值必须是有限正数。`clip_torque: false` 关闭当前策略下所有命令的上位机限幅，包括站立和阻尼状态。
+
+两个控制器都使用电机端 PD，下发的前馈力矩始终为零。启用限幅时，上位机根据最近反馈修正目标位置，限制预估 PD 力矩。只有速度增益时，改为修正目标速度。仿真桥忽略 MJCF 的力矩限制，也不在 MuJoCo 中应用 YAML 限值。如果执行时关节状态发生变化，实际力矩可能超过预估限值。设计原因和后续 C++ 方案见 [TODO.md](TODO.md)。
 
 用模拟输入测试单模型 ONNX 推理延迟，可运行 `unitree-controller --dryrun --ckpt ckpt/g1/vanilla_ppo_flat`。命令也支持 `--multi-ckpt` 和 `--inference-backend`。每个模型预热 100 次，再单独计时 1000 次，输出平均值、P50、P95 和最大值。计时范围为一次同步 ONNX 调用，观测构造和 DDS 通信均在范围之外。
 

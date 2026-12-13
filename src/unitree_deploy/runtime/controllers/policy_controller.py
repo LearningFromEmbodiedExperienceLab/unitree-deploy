@@ -12,7 +12,7 @@ from unitree_deploy.config.defaults import (
     sim_key_for_button,
 )
 from unitree_deploy.obs.base_obs import ObservationContext
-from unitree_deploy.robot_model.robot_config import DEFAULT_ROBOT
+from unitree_deploy.robot_model.robot_config import DEFAULT_ROBOT, policy_torque_ranges
 from unitree_deploy.visualization.policy_debug_viz import POLICY_DEBUG_VIZ_TOPIC, policy_debug_viz_packet
 from unitree_deploy.utils.yaml_utils import load_yaml
 from unitree_sdk2py.idl.std_msgs.msg.dds_ import String_
@@ -59,7 +59,14 @@ class Controller(BaseController):
 
         self.lowcmd_topic = self.dds.lowcmd_topic
         self.lowstate_topic = self.dds.lowstate_topic
-        super().__init__(config, self.robot, self.active_profile.policy.policy_step_dt, target_dtype=np.float32)
+        self.profile_torque_ranges = {
+            name: policy_torque_ranges(profile.policy.config, profile.sdk_joint_order)
+            for name, profile in self.policy_manager.profiles.items()
+        }
+        super().__init__(
+            config, self.profile_torque_ranges[self.active_profile_name],
+            self.active_profile.policy.policy_step_dt, target_dtype=np.float32,
+        )
         self.raw_command = self.active_profile.command_default.copy()
         self.mode_machine = HG_MODE_MACHINE
         self.mode_pr = HG_MODE_PR
@@ -250,6 +257,7 @@ class Controller(BaseController):
         with self.lock:
             manager = self.policy_manager
             profile = manager.switch_next() if name is None else manager.switch_to(name)
+            self.torque_ranges = self.profile_torque_ranges[profile.name]
             self.update_command_from_remote()
         log(f"policy -> {profile.name} ({profile.policy_yaml_path})")
 
@@ -263,6 +271,10 @@ class Controller(BaseController):
             states = ", ".join(sorted(switch.only_when))
             log(f"policy switch ignored in state={self.state}; allowed states: {states}")
             return False
+        reason = getattr(self.active_profile.policy, "switch_block_reason", None)
+        if reason:
+            log(f"policy switch ignored while {reason}")
+            return False
         self._activate(name)
         if switch.on_switch:
             self.transition(switch.on_switch, force=True)
@@ -271,9 +283,22 @@ class Controller(BaseController):
     def switch_to_next_policy(self) -> bool:
         return self.switch_to_policy(None)
 
+    def _switch_from_remote(self) -> bool:
+        switch = self.policy_manager.switch
+        if not switch.enabled:
+            return False
+        if not switch.buttons:
+            return self.button_pressed(switch.button) and self.switch_to_next_policy()
+        with self.lock:
+            pressed = [button for button in switch.buttons if self.remote.button_pressed(button)]
+            # Consume conflicting requests and let the state machine handle other buttons.
+            if len(pressed) != 1 or self.remote.pressed_edges:
+                return False
+        return self.switch_to_policy(switch.buttons[pressed[0]])
+
     # ----- DDS output -----
 
-    def _write_joint_cmd(self, target_q, target_dq, kp, kd, tau_ff, enable):
+    def _write_joint_cmd(self, target_q, target_dq, kp, kd, enable):
         if self.dds.has_mode_fields:
             with self.lock:
                 self.low_cmd.mode_pr = int(self.mode_pr)
@@ -289,7 +314,6 @@ class Controller(BaseController):
             cmd.mode = 1 if enable else 0
             cmd.q = float(target_q[i])
             cmd.dq = float(target_dq[i])
-            cmd.tau = float(tau_ff[i])
             cmd.kp = float(kp[i])
             cmd.kd = float(kd[i])
 
@@ -309,9 +333,7 @@ class Controller(BaseController):
             set_timing(paused, speed)
         if not paused:
             self.last_command_input = None
-            if self.policy_manager.switch.enabled and self.button_pressed(self.policy_manager.switch.button):
-                self.switch_to_next_policy()
-            else:
+            if not self._switch_from_remote():
                 self.state_machine.step()
         if self.policy_debug_viz_pub is not None:
             policy = self.active_profile.policy if self.state_machine.current.state_type == "policy" else None
@@ -334,12 +356,17 @@ class Controller(BaseController):
             f"available={','.join(self.policy_manager.profiles)}"
         )
         log(f"state_machine={self.state_machine_path or 'default'} initial={self.state_machine.initial}")
+        switch = self.policy_manager.switch
+        bindings = switch.buttons or {switch.button: "next policy"}
+        if switch.enabled and self.config.mode != "sim":
+            log("policy switches: " + ", ".join(
+                f"{button} -> {name}" for button, name in bindings.items()
+            ))
         if self.config.mode == "sim":
-            switch_hint = (
-                f", {sim_key_for_button(self.policy_manager.switch.button)} -> switch policy"
-                if self.policy_manager.switch.enabled
-                else ""
-            )
+            switch_hint = "".join(
+                f", {sim_key_for_button(button)} -> {name}"
+                for button, name in bindings.items()
+            ) if switch.enabled else ""
             toggle_hints = "".join(
                 f", {sim_key_for_button(term.button)} -> {term.button} ({spec['type']})"
                 for spec, term in zip(
@@ -355,8 +382,6 @@ class Controller(BaseController):
             )
         if self.state_machine_path is None:
             control_hint = "A: damping/policy -> default pose, Start: default pose -> run policy, X: damping"
-            if self.policy_manager.switch.enabled:
-                control_hint += f", {self.policy_manager.switch.button}: switch policy"
             log(control_hint)
         log("waiting for lowstate...")
 

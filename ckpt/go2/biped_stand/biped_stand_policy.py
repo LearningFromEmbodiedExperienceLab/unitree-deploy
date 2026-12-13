@@ -20,6 +20,10 @@ class BipedStandPolicy(BasePolicy):
         super().reset()
         self.progress = 0.0
 
+    @property
+    def switch_block_reason(self) -> str | None:
+        return "stand_command is active" if self.stand_command.buffer[-1, 0] else None
+
     def _compute_action_targets(self) -> np.ndarray:
         target = super()._compute_action_targets()
         command = float(self.stand_command.buffer[-1, 0])

@@ -1,6 +1,5 @@
 lowstate_topic: rt/lowstate
 odom_topic: rt/odommodestate
-use_odom: true
 
 initial_base:
   pos: [0.0, 0.0, 0.445]
@@ -17,7 +16,7 @@ viewer:
     track_offset: [0.0, 0.0, 0.0]
   policy_debug_viz:
     velocity:
-      offset: [0.0, 0.0, 0.35]  # meters in base-link frame; lift arrows above the body
+      offset: [0.0, 0.0, 0.4]  # meters in base-link frame; lift arrows above the body
       scale: 0.5  # arrow length per unit of velocity; does not scale the offset
       width: 0.015  # meters
 

@@ -18,6 +18,7 @@ from unitree_deploy.sensors.realsense import RealSenseCaptureConfig, RealSenseFr
 
 @dataclass
 class RealSenseCameraConfig(RealSenseCaptureConfig):
+    show_images: bool = True
     pose_camera_name: str | None = None
     depth_visualization_min_m: float = 0.1
     depth_visualization_max_m: float = 3.0
@@ -93,7 +94,7 @@ class RealSenseCameraStream:
         self.mj_model = mj_model
         self.show_frustum = show_frustum
         self.latest_frame: RealSenseFrame | None = None
-        self._reader = RealSenseReader(config.camera_name)
+        self._reader = RealSenseReader(config.camera_name, include_raw_depth=not config.show_images)
         self._pose_camera_id: int | None = None
         self._frustum_handle = None
         self._gui_folder = None
@@ -131,7 +132,7 @@ class RealSenseCameraStream:
                 f"{self.config.camera_name}."
             )
 
-        if self.server is not None:
+        if self.server is not None and config.show_images:
             self._gui_folder = self.server.gui.add_folder(
                 f"Camera: {self.config.camera_name}",
                 expand_by_default=True,

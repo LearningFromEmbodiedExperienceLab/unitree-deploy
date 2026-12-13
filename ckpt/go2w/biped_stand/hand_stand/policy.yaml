@@ -115,7 +115,7 @@ action_target_clip: [
 ]
 
 # RUN_POLICY_STATE gains in sdk_joint_order.
-kp_policy: &kp [
+kp_policy: [
   25.0, 25.0, 25.0,
   25.0, 25.0, 25.0,
   25.0, 25.0, 25.0,
@@ -132,7 +132,13 @@ kd_policy: &kd [
 ]
 
 # MOVE_TO_DEFAULT_STATE gains in sdk_joint_order.
-kp_fixed_stand: *kp
+kp_fixed_stand: [
+  25.0, 50.0, 50.0,
+  25.0, 50.0, 50.0,
+  25.0, 50.0, 50.0,
+  25.0, 50.0, 50.0,
+  0.0, 0.0, 0.0, 0.0,
+]
 kd_fixed_stand: *kd
 
 # DAMPING_STATE damping gains in sdk_joint_order.

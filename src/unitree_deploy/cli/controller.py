@@ -40,10 +40,6 @@ def parse_args() -> RuntimeConfig:
         "--inference-backend", choices=tuple(backends), default="cpu",
         help="ONNX Runtime policy inference backend (default: cpu).",
     )
-    parser.add_argument(
-        "--explicit-torque", action="store_true",
-        help="Compute and clip PD torque on the host. Default: motor-side PD.",
-    )
     parser.add_argument("--dryrun", action="store_true", help="Benchmark ONNX inference with synthetic inputs, then exit.")
     args = parser.parse_args()
     if args.ckpt is None and args.multi_ckpt is None:
@@ -58,7 +54,6 @@ def parse_args() -> RuntimeConfig:
         net=args.net,
         ckpt_dir=ckpt_dir,
         robot=args.robot,
-        explicit_torque=args.explicit_torque,
         multi_ckpt=args.multi_ckpt,
         state_machine=args.state_machine,
         motion_path=args.motion_path.expanduser().resolve() if args.motion_path is not None else None,

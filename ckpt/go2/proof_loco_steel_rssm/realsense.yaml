@@ -1,0 +1,19 @@
+cameras:
+  - camera_name: proof_loco_depth
+    color_width: 480
+    color_height: 270
+    depth_width: 480
+    depth_height: 270
+    fps: 30
+    enable_depth: true
+    align_depth_to_color: false
+    spatial_filter: true  # Optional RealSense stereo denoising before policy preprocessing.
+    holes_fill: 1  # Spatial filter, 2-pixel horizontal radius. Set to 0 to disable.
+    publish_raw_depth: true
+
+show_camera_frustums: false
+image_views:
+  - {name: RGB, source: proof_loco_depth, channel: color}
+  - {name: Raw depth (m), source: proof_loco_depth, channel: raw_depth, colormap: turbo, range: [0.1, 2.0]}
+  - {name: Filtered depth (m), source: proof_loco_depth, channel: depth, colormap: turbo, range: [0.1, 2.0]}
+  - {name: Policy depth, source: steel_rssm_encoder, channel: depth, index: 1, side: right}

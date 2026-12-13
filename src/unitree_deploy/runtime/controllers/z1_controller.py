@@ -19,6 +19,7 @@ from unitree_deploy.config.defaults import (
     Z1_UDP_NAMESPACE,
     Z1_UDP_SERVICE_PATH,
 )
+from unitree_deploy.robot_model.robot_config import policy_torque_ranges
 from unitree_deploy.runtime.controllers.base_controller import BaseController
 from unitree_deploy.utils.terminal_status import ComponentConsole
 from unitree_deploy.utils.yaml_utils import load_yaml
@@ -42,12 +43,12 @@ class RuntimeConfig:
     mode: str
     net: str | None
     ckpt_dir: Path
-    explicit_torque: bool = False
 
 
 @dataclass(frozen=True)
 class Z1ControlProfile:
     sdk_joint_order: list[str]
+    torque_ranges: np.ndarray | None
     sdk_to_obs: np.ndarray
     obs_to_sdk: np.ndarray
     default_q_obs: np.ndarray
@@ -67,6 +68,7 @@ def load_z1_profile(path: Path) -> Z1ControlProfile:
     identity = np.arange(len(joint_order), dtype=np.int64)
     return Z1ControlProfile(
         sdk_joint_order=joint_order,
+        torque_ranges=policy_torque_ranges(config, joint_order),
         sdk_to_obs=identity,
         obs_to_sdk=identity,
         default_q_obs=np.asarray(config["default_qpos"], dtype=np.float64),
@@ -97,7 +99,7 @@ class Z1Controller(BaseController):
     def __init__(self, config: RuntimeConfig) -> None:
         self.profile_path = config.ckpt_dir.expanduser().resolve() / "policy.yaml"
         self.profile = load_z1_profile(self.profile_path)
-        super().__init__(config, "b2z1", self.profile.control_dt, target_dtype=np.float64)
+        super().__init__(config, self.profile.torque_ranges, self.profile.control_dt, target_dtype=np.float64)
         self.tau_est = np.zeros(self.num_joints, dtype=np.float64)
         self.temperature = np.zeros(self.num_joints, dtype=np.uint8)
         self.lost = np.zeros(self.num_joints, dtype=np.uint32)
@@ -156,16 +158,12 @@ class Z1Controller(BaseController):
                 and not np.any(self.lost)
             )
 
-    def on_not_ready(self) -> None:
-        if self.config.explicit_torque and self.has_low_state:
-            self.send_joint_cmd(self.zero, self.zero, self.zero, enable=False)
-
-    def _write_joint_cmd(self, target_q, target_dq, kp, kd, tau_ff, enable):
+    def _write_joint_cmd(self, target_q, target_dq, kp, kd, enable):
         for index, cmd in enumerate(self.low_cmd.cmds):
             cmd.mode = 1 if enable else 0
             cmd.q = float(target_q[index])
             cmd.dq = float(target_dq[index])
-            cmd.tau = float(tau_ff[index])
+            cmd.tau = 0.0
             cmd.kp = float(kp[index])
             cmd.kd = float(kd[index])
         self.lowcmd_pub.Write(self.low_cmd)

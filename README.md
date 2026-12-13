@@ -233,7 +233,19 @@ environment.
     unitree-controller --mode real --net <interface> --ckpt ckpt/g1/vanilla_ppo_flat
     ```
 
-The main and Z1 controllers default to motor-side PD in simulation and on hardware. The host passes feedforward torque through unchanged and uses the latest joint feedback to limit the target position so the predicted PD plus feedforward torque fits the motor’s model range. With zero stiffness, the target position has no effect on damping torque. Actual torque depends on the state at execution. Add `--explicit-torque` to compute PD plus feedforward at the host control rate, clip the sum to each motor’s model XML `ctrlrange`, and send torque with zero PD gains. In simulation, native MuJoCo actuators apply PD feedback and force limits at each physics step. With `--explicit-torque` the simulator holds the commanded torque between controller updates.
+The controllers use `policy.yaml` for host torque limiting in simulation and on hardware. For example, Go2 can use these symmetric limits in Nm.
+
+```yaml
+clip_torque: true
+torque_limits:
+  '.*_hip_joint': 23.7
+  '.*_thigh_joint': 23.7
+  '.*_calf_joint': 30.0
+```
+
+Omit both fields to disable clipping. Setting `torque_limits` alone enables clipping. Explicitly setting `clip_torque: true` requires `torque_limits`. Each SDK joint name must fully match exactly one regular expression with a finite positive limit. Set `clip_torque: false` to bypass host limiting for all commands under this profile, including standing and damping.
+
+Both controllers send position and velocity targets with PD gains and zero feedforward torque. With clipping enabled, the host uses the latest feedback to adjust the position target, or the velocity target for velocity-only control. This bounds predicted torque. The simulation bridge ignores MJCF torque limits and applies no YAML limits in MuJoCo. Actual torque can exceed the predicted limit if the joint state changes before execution. See [TODO.md](TODO.md) for the rationale and future C++ work.
 
 Run `unitree-controller --dryrun --ckpt ckpt/g1/vanilla_ppo_flat` to measure ONNX inference with synthetic inputs. The same command accepts `--multi-ckpt` and `--inference-backend`. Each model runs 100 warmups and 1000 timed calls, then prints mean, P50, P95, and maximum latency. Timings cover one synchronous ONNX call and exclude observation processing and DDS.
 

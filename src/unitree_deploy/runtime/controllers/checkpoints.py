@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +23,6 @@ class RuntimeConfig:
     state_machine: Path | None = None
     motion_path: Path | None = None
     providers: tuple[ExecutionProvider, ...] | None = None
-    explicit_torque: bool = False
     dryrun: bool = False
 
 
@@ -57,6 +56,7 @@ class SwitchConfig:
     order: list[str]
     only_when: set[str]
     on_switch: str
+    buttons: dict[str, str] = field(default_factory=dict)
 
 
 class PolicyManager:
@@ -349,9 +349,16 @@ def build_switch_config(
 
     enabled = bool(switch_config.get("enabled", len(profile_names) > 1))
     button = str(switch_config.get("button", "B"))
-    if button not in WIRELESS_REMOTE_BUTTON_BITS:
-        known = ", ".join(sorted(WIRELESS_REMOTE_BUTTON_BITS))
-        raise KeyError(f"unknown switch button {button!r}; known buttons: {known}")
+    buttons = switch_config.get("buttons", {})
+    if not isinstance(buttons, dict) or ("buttons" in switch_config and not buttons):
+        raise ValueError("switch.buttons must map buttons to ckpt names")
+    for key in buttons or [button]:
+        if key not in WIRELESS_REMOTE_BUTTON_BITS:
+            known = ", ".join(sorted(WIRELESS_REMOTE_BUTTON_BITS))
+            raise KeyError(f"unknown switch button {key!r}; known buttons: {known}")
+    for name in buttons.values():
+        if name not in profile_names:
+            raise KeyError(f"switch.buttons contains unknown ckpt {name!r}")
 
     order = list(switch_config.get("order", profile_names))
     unknown = sorted(set(order) - set(profile_names))
@@ -373,6 +380,7 @@ def build_switch_config(
     return SwitchConfig(
         enabled=enabled and len(profile_names) > 1,
         button=button,
+        buttons=buttons,
         order=order,
         only_when=only_when,
         on_switch=on_switch,

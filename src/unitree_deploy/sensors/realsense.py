@@ -15,6 +15,7 @@ class RealSenseFrame:
     color_intrinsics: tuple[float, float, float, float] | None = None  # fx, fy, ppx, ppy
     depth_intrinsics: tuple[float, float, float, float] | None = None
     published_at: float | None = None  # Host monotonic timestamp from the shared stream
+    raw_depth: np.ndarray | None = None  # Meters before alignment and spatial filtering
 
 
 @dataclass
@@ -29,6 +30,8 @@ class RealSenseCaptureConfig:
     enable_depth: bool = True
     align_depth_to_color: bool = True
     spatial_filter: bool = False
+    publish_raw_depth: bool = False
+    holes_fill: int = 0
 
     @classmethod
     def from_dict(cls, item: dict) -> "RealSenseCaptureConfig":
@@ -46,6 +49,8 @@ class RealSenseCaptureConfig:
             enable_depth=bool(item.get("enable_depth", True)),
             align_depth_to_color=bool(item.get("align_depth_to_color", True)),
             spatial_filter=bool(item.get("spatial_filter", False)),
+            publish_raw_depth=bool(item.get("publish_raw_depth", False)),
+            holes_fill=int(item.get("holes_fill", 0)),
         )
 
 
@@ -81,9 +86,12 @@ class RealSenseCapture:
                 self.depth_scale = float(profile.get_device().first_depth_sensor().get_depth_scale())
                 if config.spatial_filter:
                     # Smooth stereo disparity, then return to depth before converting to meters.
+                    spatial = rs.spatial_filter()
+                    if config.holes_fill:
+                        spatial.set_option(rs.option.holes_fill, config.holes_fill)
                     self.depth_filters = (
                         rs.disparity_transform(True),
-                        rs.spatial_filter(),
+                        spatial,
                         rs.disparity_transform(False),
                     )
                 if config.align_depth_to_color:
@@ -100,6 +108,12 @@ class RealSenseCapture:
         frames = self.pipeline.poll_for_frames()
         if not frames:
             return None
+        raw_depth = None
+        if self.config.enable_depth and self.config.publish_raw_depth:
+            raw = frames.get_depth_frame()
+            if not raw:
+                return None
+            raw_depth = np.asarray(raw.get_data(), dtype=np.float32) * self.depth_scale
         if self.align is not None:
             frames = self.align.process(frames)
         color_frame = frames.get_color_frame()
@@ -122,6 +136,7 @@ class RealSenseCapture:
             timestamp_sec=float(frames.get_timestamp()) / 1000.0,
             color_intrinsics=self.color_intrinsics,
             depth_intrinsics=self.depth_intrinsics,
+            raw_depth=raw_depth,
         )
 
     def close(self) -> None:

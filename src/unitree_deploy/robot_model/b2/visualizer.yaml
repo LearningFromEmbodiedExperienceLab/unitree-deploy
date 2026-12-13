@@ -1,6 +1,5 @@
 lowstate_topic: rt/lowstate
 odom_topic: rt/odommodestate
-use_odom: true
 
 base_joint: floating_base_joint
 initial_base:

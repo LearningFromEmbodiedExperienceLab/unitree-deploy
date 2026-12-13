@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from unitree_deploy.robot_model.robot_config import DEFAULT_ROBOT, available_robots
+from unitree_deploy.robot_model.robot_config import AVAILABLE_ROBOTS, DEFAULT_ROBOT
 
 
 CUSTOM_POLICY = '''from unitree_deploy.policy.base_policy import BasePolicy
@@ -176,7 +176,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Legacy final directory, or base directory when --name/--robot is provided.",
     )
     parser.add_argument("--name", help="Deployment project name.")
-    parser.add_argument("--robot", choices=available_robots() or None, help="Robot type.")
+    parser.add_argument("--robot", choices=AVAILABLE_ROBOTS or None, help="Robot type.")
     parser.add_argument("--interactive", "-i", action="store_true", help="Prompt for path, project name, and robot.")
     parser.add_argument("--force", action="store_true", help="Overwrite existing template files.")
     return parser

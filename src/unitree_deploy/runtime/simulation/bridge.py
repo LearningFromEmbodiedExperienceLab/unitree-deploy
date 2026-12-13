@@ -129,15 +129,9 @@ class SimBridge:
             sensor = sensor_class(**sensor_config.get("params", {}))
             sensor.configure_model(spec)
             self.sensors.append(sensor)
-        # Force = ctrl - kp * actuator_length - kd * actuator_velocity.
-        # Limit the resulting force, since the reference term alone can exceed the torque range.
+        # Only the controller adjusts PD targets using policy.yaml. Do not clamp MuJoCo output.
         for motor in spec.actuators:
-            limits = motor.ctrlrange.copy()
-            if motor.forcelimited != 0 and motor.forcerange[0] < motor.forcerange[1]:
-                limits[0] = max(limits[0], motor.forcerange[0])
-                limits[1] = min(limits[1], motor.forcerange[1])
-            motor.forcerange = limits
-            motor.forcelimited = True
+            motor.forcelimited = False
             motor.ctrllimited = False
             motor.biastype = mujoco.mjtBias.mjBIAS_AFFINE
         spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
@@ -177,6 +171,7 @@ class SimBridge:
             dtype=np.int64,
         )
         self.motor_joint_ids = self.actuator_joint_ids()
+        self.model.jnt_actfrclimited[self.motor_joint_ids] = False
         self.motor_qposadr = self.model.jnt_qposadr[self.motor_joint_ids].astype(np.int64)
         self.motor_dofadr = self.model.jnt_dofadr[self.motor_joint_ids].astype(np.int64)
 

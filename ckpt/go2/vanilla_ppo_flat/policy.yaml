@@ -2,6 +2,7 @@
 # Vanilla PPO Flat Terrain Locomotion Policy
 #
 
+robot: go2
 policy_path: "./policy_2000_steel.onnx"
 
 policy_step_dt: 0.02
@@ -71,6 +72,12 @@ observations:
 
 action_dim: 12
 action_clip: 10.0
+
+clip_torque: true
+torque_limits:
+  '.*_hip_joint': 30.0
+  '.*_thigh_joint': 30.0
+  '.*_calf_joint': 30.0
 
 # Action joint order follows training action joint order.
 action_joint_order: [

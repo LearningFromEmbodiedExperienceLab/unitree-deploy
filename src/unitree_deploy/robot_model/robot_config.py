@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import re
 import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
+
+import numpy as np
 
 
 DEFAULT_ROBOT = "g1"
@@ -14,6 +17,10 @@ DEFAULT_VIEWER = "mujoco"
 VIEWER_CHOICES = ("mujoco",)
 ROBOT_MODEL_ROOT = Path(__file__).parent
 SCENE_ROOT = ROBOT_MODEL_ROOT / "scene"
+AVAILABLE_ROBOTS = sorted(
+    path.name for path in ROBOT_MODEL_ROOT.glob("*/")
+    if path != SCENE_ROOT and not path.name.startswith("__")
+)
 
 
 @dataclass(frozen=True)
@@ -28,20 +35,27 @@ class RobotModel:
     terrain_xml_path: Path
 
 
-def available_robots() -> list[str]:
-    if not ROBOT_MODEL_ROOT.exists():
-        return []
-    return sorted(
-        path.name
-        for path in ROBOT_MODEL_ROOT.iterdir()
-        if path.is_dir() and path.name != "scene" and not path.name.startswith("__")
-    )
+def policy_torque_ranges(config: dict, joint_order: list[str]) -> np.ndarray | None:
+    """Resolve symmetric policy limits in SDK joint order, or None when clipping is disabled."""
+    clip = config.get("clip_torque", "torque_limits" in config)
+    if not isinstance(clip, bool):
+        raise ValueError("clip_torque must be true or false")
+    if not clip:
+        return None
 
-
-def available_terrains() -> list[str]:
-    if not SCENE_ROOT.exists():
-        return []
-    return sorted(path.stem.removesuffix("_terrain") for path in SCENE_ROOT.glob("*_terrain.xml"))
+    limits = config.get("torque_limits")
+    if not isinstance(limits, dict) or not limits:
+        raise ValueError("torque_limits must map joint patterns to positive torque limits")
+    ranges = np.empty((len(joint_order), 2))
+    for i, joint in enumerate(joint_order):
+        matches = [value for pattern, value in limits.items() if re.fullmatch(pattern, joint)]
+        if len(matches) != 1:
+            raise ValueError(f"torque_limits must match {joint} exactly once, got {len(matches)} matches")
+        limit = matches[0]
+        if type(limit) not in (int, float) or not np.isfinite(limit) or limit <= 0:
+            raise ValueError(f"torque_limits for {joint} must be finite and positive")
+        ranges[i] = (-limit, limit)
+    return ranges
 
 
 def load_robot_model(
@@ -49,6 +63,7 @@ def load_robot_model(
     model_xml: str | Path | None = None,
     terrain: str | Path = DEFAULT_TERRAIN,
 ) -> RobotModel:
+    """Load a robot model with the given terrain."""
     # Most scripts accept --robot for the default layout and --model-xml for one-off XML overrides.
     if model_xml is not None:
         xml_path = Path(model_xml).expanduser().resolve()
@@ -63,12 +78,15 @@ def load_robot_model(
         if len(xml_files) == 1:
             xml_path = xml_files[0]
         else:
-            choices = ", ".join(available_robots()) or "none"
+            choices = ", ".join(AVAILABLE_ROBOTS) or "none"
             raise FileNotFoundError(
                 f"robot '{robot}' model not found at {xml_path}. Available robots: {choices}"
             )
 
     return _robot_model_with_terrain(robot, xml_path.resolve(), terrain)
+
+
+# ---------- Helper functions ----------
 
 
 def _robot_model_with_terrain(
@@ -77,8 +95,8 @@ def _robot_model_with_terrain(
     terrain: str | Path,
 ) -> RobotModel:
     config_dir = source_xml_path.parent
-    terrain_xml_path = resolve_terrain_xml(terrain)
-    combined_xml_path = compose_model_scene_xml(source_xml_path, terrain_xml_path, robot)
+    terrain_xml_path = _resolve_terrain_xml(terrain)
+    combined_xml_path = _compose_model_scene_xml(source_xml_path, terrain_xml_path, robot)
     return RobotModel(
         name=robot,
         xml_path=combined_xml_path,
@@ -89,7 +107,7 @@ def _robot_model_with_terrain(
     )
 
 
-def resolve_terrain_xml(terrain: str | Path) -> Path:
+def _resolve_terrain_xml(terrain: str | Path) -> Path:
     terrain_name = str(terrain).strip()
 
     terrain_path = Path(terrain_name).expanduser()
@@ -107,11 +125,12 @@ def resolve_terrain_xml(terrain: str | Path) -> Path:
         if resolved.exists():
             return resolved
 
-    choices = ", ".join(available_terrains()) or "none"
+    terrains = sorted(path.stem.removesuffix("_terrain") for path in SCENE_ROOT.glob("*_terrain.xml"))
+    choices = ", ".join(terrains) or "none"
     raise FileNotFoundError(f"terrain '{terrain_name}' not found. Available terrains: {choices}")
 
 
-def compose_model_scene_xml(source_xml_path: Path, terrain_xml_path: Path, robot: str) -> Path:
+def _compose_model_scene_xml(source_xml_path: Path, terrain_xml_path: Path, robot: str) -> Path:
     source_root = _load_mjcf_with_includes(source_xml_path)
     terrain_root = _load_mjcf_with_includes(terrain_xml_path)
     _absolutize_asset_files(terrain_root, terrain_xml_path.parent)

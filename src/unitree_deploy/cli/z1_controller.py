@@ -16,12 +16,8 @@ def parse_args() -> RuntimeConfig:
         default=Path("ckpt/b2z1/b2z1_manip"),
         help="Directory containing the Z1 policy.yaml control profile.",
     )
-    parser.add_argument(
-        "--explicit-torque", action="store_true",
-        help="Compute and clip PD torque on the host. Default: motor-side PD.",
-    )
     args = parser.parse_args()
-    return RuntimeConfig(mode=args.mode, net=args.net, ckpt_dir=args.ckpt, explicit_torque=args.explicit_torque)
+    return RuntimeConfig(mode=args.mode, net=args.net, ckpt_dir=args.ckpt)
 
 
 def main() -> None:

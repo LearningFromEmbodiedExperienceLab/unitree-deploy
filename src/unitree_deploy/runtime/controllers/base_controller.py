@@ -11,14 +11,13 @@ from unitree_sdk2py.idl.std_msgs.msg.dds_ import String_
 
 from unitree_deploy.runtime.state_machine import ControllerStateMachine
 from unitree_deploy.runtime.timing import LoopTimer
-from unitree_deploy.runtime.torque import JointCommandSender
 from unitree_deploy.runtime.transport.remote import RemoteCommand
 
 
-class BaseController(JointCommandSender, ABC):
+class BaseController(ABC):
     """Subclasses supply the profile, state input and device-specific command writer."""
 
-    def __init__(self, config, robot, control_dt, *, target_dtype):
+    def __init__(self, config, torque_ranges, control_dt, *, target_dtype):
         self.config = config
         self.control_dt = control_dt
         self.simulation_speed = 1.0
@@ -29,7 +28,7 @@ class BaseController(JointCommandSender, ABC):
         self.remote = RemoteCommand()
         self.sdk_joint_order = self.active_profile.sdk_joint_order
         self.num_joints = len(self.sdk_joint_order)
-        self.configure_joint_commands(robot, self.sdk_joint_order)
+        self.torque_ranges = torque_ranges
         self.zero = np.zeros(self.num_joints, dtype=np.float64)
         self.q = self.zero.copy()
         self.dq = self.zero.copy()
@@ -43,8 +42,40 @@ class BaseController(JointCommandSender, ABC):
         """Provide the joint layout before calling the base constructor."""
 
     @abstractmethod
-    def _write_joint_cmd(self, target_q, target_dq, kp, kd, tau_ff, enable):
+    def _write_joint_cmd(self, target_q, target_dq, kp, kd, enable):
         """Serialize and send one command in SDK order."""
+
+    def send_joint_cmd(
+        self,
+        target_q: np.ndarray,
+        kp: np.ndarray,
+        kd: np.ndarray,
+        *,
+        enable: bool = True,
+        target_dq: np.ndarray | None = None,
+    ) -> None:
+        # Keep PD on the motor: DDS round trips and Python scheduling add feedback jitter.
+        # Estimate torque only to bound the targets. See TODO.md for the C++ follow-up.
+        if target_dq is None:
+            target_dq = self.zero
+        if self.torque_ranges is not None:
+            with self.lock:
+                torque = kp * (target_q - self.q) + kd * (target_dq - self.dq)
+            delta_tau = np.clip(torque, *self.torque_ranges.T) - torque
+
+            over_limit = delta_tau != 0
+            adjust_position = over_limit & (kp != 0)
+            adjust_velocity = over_limit & (kp == 0) & (kd != 0)
+
+            if adjust_position.any():
+                target_q = np.array(target_q, dtype=np.float64, copy=True)
+                target_q[adjust_position] += delta_tau[adjust_position] / kp[adjust_position]
+
+            if adjust_velocity.any():
+                target_dq = np.array(target_dq, dtype=np.float64, copy=True)
+                target_dq[adjust_velocity] += delta_tau[adjust_velocity] / kd[adjust_velocity]
+
+        self._write_joint_cmd(target_q, target_dq, kp, kd, enable)
 
     def subscribe(self, topic, message_type, callback):
         subscriber = ChannelSubscriber(topic, message_type)
@@ -84,9 +115,6 @@ class BaseController(JointCommandSender, ABC):
     def step(self) -> None:
         self.state_machine.step()
 
-    def on_not_ready(self) -> None:
-        """Handle missing or stale state if the device requires it."""
-
     def report_status(self, ready: bool) -> None:
         """Report controller health once per second."""
 
@@ -97,8 +125,6 @@ class BaseController(JointCommandSender, ABC):
             ready = self.state_ready()
             if ready:
                 self.step()
-            else:
-                self.on_not_ready()
             if self.controller_state_pub is not None:
                 self.controller_state_pub.Write(String_(self.state))
 
