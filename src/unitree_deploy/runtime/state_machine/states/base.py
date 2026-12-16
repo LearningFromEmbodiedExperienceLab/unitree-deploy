@@ -21,6 +21,9 @@ class ControllerState(ABC):
     def on_enter(self, controller) -> None:
         """Optional setup when entering the state."""
 
+    def on_exit(self, controller) -> None:
+        """Optional cleanup before the next state takes over."""
+
     def can_enter(self, controller) -> bool:
         return True
 

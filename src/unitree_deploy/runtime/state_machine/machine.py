@@ -54,6 +54,7 @@ class ControllerStateMachine:
             return False
         if not self.states[state].can_enter(self.controller):
             return False
+        self.current.on_exit(self.controller)
         self.current_name = state
         self.controller.state = state
         self.controller.state_enter_t = time.perf_counter()

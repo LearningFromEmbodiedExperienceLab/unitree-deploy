@@ -8,6 +8,7 @@ from typing import Any
 from .states.arm_transition import ArmTransitionState
 from .states.base import ControllerState
 from .states.policy import PolicyState
+from .states.revo2 import Revo2CycleState
 from .states.pose import DampingState, ImpedanceState, MoveToTargetPosState
 
 
@@ -17,6 +18,7 @@ STATE_TYPES = {
     PolicyState.state_type: PolicyState,
     ArmTransitionState.state_type: ArmTransitionState,
     ImpedanceState.state_type: ImpedanceState,
+    Revo2CycleState.state_type: Revo2CycleState,
 }
 
 

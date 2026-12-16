@@ -25,6 +25,7 @@ from unitree_deploy.runtime.state_machine import (
 from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
 from unitree_sdk2py.utils.crc import CRC
 from unitree_deploy.runtime.transport.dds import resolve_low_level_dds
+from unitree_deploy.runtime.transport.revo2 import Revo2Hand
 from unitree_deploy.utils.terminal_status import ComponentConsole
 
 
@@ -83,12 +84,19 @@ class Controller(BaseController):
         self.last_command_input: np.ndarray | None = None
         self.step_pressed_buttons: frozenset[str] = frozenset()
 
-        if config.mode == "real":
-            self.enter_debug_mode()
-
         state_machine_base = config.multi_ckpt.parent if config.multi_ckpt else self.ckpt_dir
         self.state_machine_path = resolve_state_machine_path(state_machine_base, config.state_machine)
         state_machine_config = load_state_machine_config(self.state_machine_path)
+        self.revo2_hands = []
+        specs = state_machine_config["states"]
+        if any(spec["type"] == "revo2_cycle" for spec in specs.values()):
+            if self.robot not in ("g1_revo2", "g1revo2") or self.num_joints != 29:
+                raise ValueError("revo2_cycle requires --robot g1_revo2 and a 29-joint G1 checkpoint")
+            if specs[state_machine_config.get("initial", "damped")]["type"] == "revo2_cycle":
+                raise ValueError("Enter revo2_cycle from a nominal pose, not at startup")
+            self.revo2_hands = [Revo2Hand(side, writable=True) for side in ("left", "right")]
+        if config.mode == "real":
+            self.enter_debug_mode()
         self._init_dds()
         self.init_state_machine(state_machine_config, CONTROLLER_STATE_TOPIC)
         self.simulation_paused = config.mode == "sim"
@@ -380,6 +388,8 @@ class Controller(BaseController):
                 f"{sim_key_for_button('Start')} -> Start, "
                 f"{sim_key_for_button('X')} -> Damping{switch_hint}{toggle_hints}, R -> reset sim"
             )
+        if self.revo2_hands:
+            log("Revo2 hand control enabled; both hands require fresh DDS feedback")
         if self.state_machine_path is None:
             control_hint = "A: damping/policy -> default pose, Start: default pose -> run policy, X: damping"
             log(control_hint)
@@ -405,6 +415,10 @@ class Controller(BaseController):
         ])
 
     def close_resources(self) -> None:
+        if self.revo2_hands:
+            self.state_machine.current.on_exit(self)
+            for hand in self.revo2_hands:
+                hand.close()
         console.stop()
         for profile in self.policy_manager.profiles.values():
             profile.policy.close()

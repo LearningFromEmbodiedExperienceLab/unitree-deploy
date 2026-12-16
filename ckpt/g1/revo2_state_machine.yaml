@@ -1,0 +1,32 @@
+initial: damped
+states:
+  damped:
+    type: damping
+    transitions: {A: move_to_default_qpos}
+
+  move_to_default_qpos:
+    type: move_to_target_pos
+    target: default_q
+    duration: 2.0
+    transitions: {done: nominal, X: damped}
+
+  nominal:
+    type: impedance
+    target: default_q
+    kp: fixed_stand
+    kd: fixed_stand
+    transitions: {B: hand_cycle, Start: run_policy, X: damped}
+
+  hand_cycle:
+    type: revo2_cycle
+    target: default_q
+    cycles: 3
+    period: 4.0
+    speed: 0.5
+    # Thumb, thumb auxiliary, index, middle, ring, pinky
+    closed: [0.45, 0.35, 0.65, 0.65, 0.65, 0.65]
+    transitions: {done: nominal, A: nominal, X: damped}
+
+  run_policy:
+    type: policy
+    transitions: {A: move_to_default_qpos, X: damped}
