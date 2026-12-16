@@ -14,9 +14,9 @@ from unitree_deploy.config.defaults import (
     LOWSTATE_TOPIC,
     ODOM_TOPIC,
 )
-from unitree_deploy.robot_model.robot_config import (
-    RobotModel,
-)
+from unitree_deploy.robot_model.robot_config import RobotModel
+from unitree_deploy.robot_model.revo2 import BODY_MOTORS, SIDES, HandKinematics
+from unitree_deploy.runtime.transport.revo2 import Revo2Hand
 from unitree_deploy.trajectory.recorder import TrajectoryRecorder
 from unitree_deploy.utils.terminal_status import ComponentConsole
 from unitree_sdk2py.core.channel import ChannelSubscriber
@@ -74,6 +74,9 @@ class DdsTrajectoryRecorder:
         self.motor_qposadr = self.model.jnt_qposadr[self.motor_joint_ids].astype(np.int64)
         self.motor_dofadr = self.model.jnt_dofadr[self.motor_joint_ids].astype(np.int64)
 
+        self.hands = []
+        if config.robot.name == "g1_revo2":
+            self.hands = [(Revo2Hand(side), HandKinematics(self.model, side)) for side in SIDES]
         self.lock = threading.Lock()
         self.alive = True
         self.has_lowstate = False
@@ -206,7 +209,11 @@ class DdsTrajectoryRecorder:
             self.data.qpos[3] = 1.0
             self.data.qpos[2] = 1.0
 
-        motor_count = min(int(self.model.nu), len(lowstate.motor_state))
+        motor_count = min(BODY_MOTORS if self.hands else int(self.model.nu), len(lowstate.motor_state))
+        for hand, kinematics in self.hands:
+            positions = hand.positions()
+            if positions is not None:
+                kinematics.apply(self.data, positions)
         ctrl = np.zeros(int(self.model.nu), dtype=np.float64)
         for i in range(motor_count):
             state = lowstate.motor_state[i]
@@ -224,6 +231,8 @@ class DdsTrajectoryRecorder:
         self.keyboard.stop()
 
     def cleanup(self) -> None:
+        for hand, _ in self.hands:
+            hand.close()
         for obj in (self.lowstate_sub, self.odom_sub):
             try:
                 obj.Close()

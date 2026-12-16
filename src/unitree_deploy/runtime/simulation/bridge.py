@@ -35,11 +35,13 @@ from unitree_deploy.config.defaults import (
     Z1_LOWCMD_TOPIC,
     Z1_LOWSTATE_TOPIC,
 )
+from unitree_deploy.robot_model.revo2 import BODY_MOTORS, SIDES
 from unitree_deploy.robot_model.robot_config import RobotModel
 from unitree_deploy.runtime.timing import LoopTimer
 from unitree_deploy.utils.import_utils import import_symbol
 from unitree_deploy.utils.yaml_utils import load_yaml
 from .keyboard import KeyboardState, STICK_KEYS
+from .revo2 import SimHand
 from unitree_sdk2py.core.channel import (
     ChannelPublisher,
     ChannelSubscriber,
@@ -113,10 +115,10 @@ class SimBridge:
         self.simulation_paused = True
         self.simulation_speed = 1.0
         self.tick = 1
-        self.mode_machine = HG_MODE_MACHINE
+        self.mode_machine = 15 if config.robot.name == "g1_revo2" else HG_MODE_MACHINE
         self.mode_pr = HG_MODE_PR
         self.dds = resolve_low_level_dds(self.config.robot.name)
-        self.keyboard = KeyboardState()
+        self.keyboard = KeyboardState(listen=config.viewer != "none")
         self.lock = threading.Lock()
         self.cmd_lock = threading.Lock()
 
@@ -130,7 +132,10 @@ class SimBridge:
             sensor.configure_model(spec)
             self.sensors.append(sensor)
         # Only the controller adjusts PD targets using policy.yaml. Do not clamp MuJoCo output.
-        for motor in spec.actuators:
+        revo2 = config.robot.name == "g1_revo2"
+        # The last 12 actuators on the Touch model use native position servos.
+        self.num_motor = BODY_MOTORS if revo2 else len(spec.actuators)
+        for motor in spec.actuators[:self.num_motor]:
             motor.forcelimited = False
             motor.ctrllimited = False
             motor.biastype = mujoco.mjtBias.mjBIAS_AFFINE
@@ -144,7 +149,7 @@ class SimBridge:
         self.controller_state = "waiting"
         self.z1_controller_state = "waiting"
         # Viewer backend owns GUI/server lifecycle; the physics loop only calls sync().
-        self.viewer_backend = create_viewer_backend(
+        self.viewer_backend = None if config.viewer == "none" else create_viewer_backend(
             self.config.viewer,
             self.config.robot,
             self.model,
@@ -160,7 +165,7 @@ class SimBridge:
             image_overlays=self.sensor_images if self.sensors else None,
             set_sim_keyboard_enabled=self.keyboard.set_enabled,
         )
-        self.num_motor = int(self.model.nu)
+        self.hands = [SimHand(self.model, side) for side in SIDES] if revo2 else []
         self.motor_names = self.actuator_names()
         self.z1_motor_indices = np.asarray(
             [i for i, name in enumerate(self.motor_names) if name.startswith("z1_")],
@@ -401,7 +406,9 @@ class SimBridge:
         mujoco.mj_resetData(self.model, self.data)
         self.data.qpos[:] = self.initial_qpos
         self.data.qvel[:] = 0.0
-        self.model.actuator_biasprm[:, 1:3] = 0.0
+        self.model.actuator_biasprm[:self.num_motor, 1:3] = 0.0
+        for hand in self.hands:
+            hand.reset()
         self.data.ctrl[:] = 0.0
         mujoco.mj_forward(self.model, self.data)
 
@@ -612,12 +619,8 @@ class SimBridge:
 
     def compute_ctrl(self) -> np.ndarray:
         with self.cmd_lock:
-            #  # Joint transmissions express actuator length and velocity in gear-scaled units.
-            #  gear = self.model.actuator_gear[:, 0]
-            #  self.model.actuator_biasprm[:, 1] = -self.kp / gear
-            #  self.model.actuator_biasprm[:, 2] = -self.kd / gear
-            self.model.actuator_biasprm[:, 1] = -self.kp
-            self.model.actuator_biasprm[:, 2] = -self.kd
+            self.model.actuator_biasprm[:self.num_motor, 1] = -self.kp
+            self.model.actuator_biasprm[:self.num_motor, 2] = -self.kd
             self.ctrl[:] = self.kp * self.target_q + self.kd * self.target_dq + self.tau_ff
         return self.ctrl
 
@@ -629,6 +632,7 @@ class SimBridge:
             qvel = self.data.qvel.copy()
             ctrl = self.data.actuator_force[: self.num_motor].copy()
             sensordata = self.data.sensordata.copy()
+            forces = [hand.contact_forces(self.model, self.data) for hand in self.hands]
 
         gyro = qvel[3:6]
         if self.imu_gyro is not None:
@@ -650,7 +654,7 @@ class SimBridge:
                 sensordata[gyro_adr : gyro_adr + 3],
                 sensordata[acc_adr : acc_adr + 3],
             )
-        return qpos, qvel, ctrl, gyro, acc, secondary_imu
+        return qpos, qvel, ctrl, gyro, acc, secondary_imu, forces
 
     @staticmethod
     def fill_imu_state(imu_state, quat, gyro, acc) -> None:
@@ -717,7 +721,9 @@ class SimBridge:
         while self.alive:
             self.simulation_pause_pub.Write(String_("paused" if self.simulation_paused else "running"))
             self.simulation_speed_pub.Write(String_(str(self.simulation_speed)))
-            qpos, qvel, ctrl, gyro, acc, secondary_imu = self.state_snapshot()
+            qpos, qvel, ctrl, gyro, acc, secondary_imu, forces = self.state_snapshot()
+            for hand, force in zip(self.hands, forces):
+                hand.publish(qpos, qvel, force)
             self.lowstate_pub.Write(self.make_lowstate(qpos, qvel, ctrl, gyro, acc))
             if self.secondary_imu_pub is not None and secondary_imu is not None:
                 self.secondary_imu_pub.Write(self.make_secondary_imu(*secondary_imu))
@@ -740,12 +746,14 @@ class SimBridge:
                     if not paused:
                         self.data.qfrc_applied[:] = 0.0
                         self.apply_band()
-                        self.data.ctrl[:] = self.compute_ctrl()
+                        self.data.ctrl[:self.num_motor] = self.compute_ctrl()
+                        for hand in self.hands:
+                            hand.step(self.data, self.model.opt.timestep)
                         mujoco.mj_step(self.model, self.data)
                     for sensor in sensors:
                         sensor.update(self.model, self.data, paused=paused)
 
-            if not self.viewer_backend.sync():
+            if self.viewer_backend is not None and not self.viewer_backend.sync():
                 self.alive = False
                 break
 
@@ -808,19 +816,23 @@ class SimBridge:
         )
         log(
             f"actuators: base={self.base_motor_indices.size}, "
-            f"z1={self.z1_motor_indices.size}"
+            f"z1={self.z1_motor_indices.size}, hands={self.model.nu - self.num_motor}"
         )
         if self.z1_motor_indices.size:
             log(f"z1 topics: lowcmd={Z1_LOWCMD_TOPIC}, lowstate={Z1_LOWSTATE_TOPIC}")
         log(f"sim={SIM_HZ}Hz state_pub={STATE_HZ}Hz viewer={self.config.viewer}")
-        log(f"simulation starts paused; press \"space\" to continue")
-        log("simulation speed keys: = faster, - slower (0.5x, 1x, 2x, 3x, 4x, 5x, 6x, 7x, 8x)")
+        if self.viewer_backend is not None:
+            log('simulation starts paused; press "space" to continue')
+            log("simulation speed keys: = faster, - slower (0.5x, 1x, 2x, 3x, 4x, 5x, 6x, 7x, 8x)")
         if self.band_on:
             log(f"suspension bands enabled at z={self.band_z:.3f} m")
 
         self.state_thread.start()
         # Blocks until the selected viewer or simulation loop exits.
-        self.viewer_backend.run(lambda: self.simulate(self.sensors))
+        if self.viewer_backend is None:
+            self.simulate(self.sensors)
+        else:
+            self.viewer_backend.run(lambda: self.simulate(self.sensors))
 
     def close(self, *_args) -> None:
         if self.alive:
@@ -834,6 +846,8 @@ class SimBridge:
 
     def cleanup(self) -> None:
         self.alive = False
+        for hand in self.hands:
+            hand.close()
         for sensor in self.sensors:
             sensor.close()
         for obj in (

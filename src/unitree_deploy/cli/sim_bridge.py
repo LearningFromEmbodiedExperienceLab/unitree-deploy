@@ -17,6 +17,7 @@ from unitree_sdk2py.core.channel import ChannelFactoryInitialize
 def parse_args() -> RuntimeConfig:
     parser = argparse.ArgumentParser(description="MuJoCo to Unitree DDS bridge.")
     parser.add_argument("--robot", default=DEFAULT_ROBOT, help="Robot folder under robot_model/.")
+    parser.add_argument("--revo2", action="store_true", help="Use the G1 Mode 15 Revo2 Touch URDF.")
     parser.add_argument("--model-xml", help="Override robot XML path.")
     parser.add_argument(
         "--terrain",
@@ -52,6 +53,10 @@ def parse_args() -> RuntimeConfig:
     parser.add_argument("--video-start", type=float, default=0.0, help="Start at this simulation time in seconds.")
     parser.add_argument("--video-seconds", type=float, help="Duration in simulation seconds; default: until viewer closes.")
     args = parser.parse_args()
+    if args.revo2:
+        if args.robot not in ("g1", "g1revo2", "g1_revo2"):
+            parser.error("--revo2 requires a G1 model")
+        args.robot = "g1_revo2"
     video = None
     if args.video is not None:
         try:

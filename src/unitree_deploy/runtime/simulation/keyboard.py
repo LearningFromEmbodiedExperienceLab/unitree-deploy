@@ -2,8 +2,6 @@
 
 import threading
 
-from pynput import keyboard
-
 from unitree_deploy.config.defaults import SIM_REMOTE_BUTTON_KEYS
 
 
@@ -13,12 +11,16 @@ STICK_KEYS = frozenset("wasdqe")
 class KeyboardState:
     """Track held controls; pass repeat information to one-shot simulator actions."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, listen=True) -> None:
         self.pressed: set[str] = set()
         self.held_keys: set[str] = set()
         self.lock = threading.Lock()
         self.enabled = True
-        self.listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
+        self.listener = None
+        if listen:
+            from pynput import keyboard
+
+            self.listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
         self.control_handler = None
 
     @staticmethod
@@ -50,10 +52,12 @@ class KeyboardState:
             self.held_keys.discard(k)
 
     def start(self) -> None:
-        self.listener.start()
+        if self.listener is not None:
+            self.listener.start()
 
     def stop(self) -> None:
-        self.listener.stop()
+        if self.listener is not None:
+            self.listener.stop()
 
     def stick_keys(self) -> set[str]:
         with self.lock:
