@@ -92,6 +92,7 @@ class RobotStateVisualizer:
 
         self.viser_server = viser.ViserServer()
         if self.config.robot.name == "g1_revo2":
+            self.viser_server.gui.configure_theme(control_width="large", brand_color=(12, 116, 150))
             focus = self.viser_server.gui.add_button_group("Focus", ("Body", "Left", "Right"))
             focus.on_click(self.focus_camera)
             self.tactile = TactileView(self.viser_server, self.model, allow_preview=self.config.mode == "sim")

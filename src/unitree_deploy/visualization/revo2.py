@@ -11,9 +11,9 @@ class HandView:
         self.last_feedback = None
         self.live = False
         self.preview = None
-        with gui.add_folder(f"Revo2 · {side.title()}"):
-            self.status = gui.add_text("Source", initial_value="Waiting for DDS", disabled=True)
-            if allow_preview:
+        self.status = "Waiting for DDS"
+        if allow_preview:
+            with gui.add_folder(f"Revo2 · {side.title()}"):
                 self.preview = gui.add_checkbox("Manual preview", initial_value=False)
                 self.sliders = [
                     gui.add_slider(label.replace("_", " ").title(), min=0.0, max=1.0, step=0.01,
@@ -42,8 +42,7 @@ class HandView:
             else:
                 status = "Stale · last pose" if self.last_feedback else "Waiting for DDS"
                 positions = self.last_feedback or (0.0,) * len(FINGERS)
-        if self.status.value != status:
-            self.status.value = status
+        self.status = status
         self.kinematics.apply(data, positions)
 
     def close(self):
