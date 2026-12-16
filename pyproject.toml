@@ -22,6 +22,7 @@ viewer = [
 
 [project.scripts]
 unitree-controller = "unitree_deploy.cli.controller:main"
+unitree-revo2 = "unitree_deploy.cli.revo2:main"
 unitree-motion-source = "unitree_deploy.cli.motion_source:main"
 unitree-z1-controller = "unitree_deploy.cli.z1_controller:main"
 unitree-plugin-template = "unitree_deploy.cli.plugin_template:main"

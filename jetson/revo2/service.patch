@@ -1,0 +1,29 @@
+--- a/main.cpp
++++ b/main.cpp
+@@ -1,2 +1,3 @@
+ #include "stark-sdk.h"
++#include "tactile.hpp"
+ #include "param.h"
+@@ -130,3 +131,3 @@
+ // Worker thread for each hand
+-void hand_worker(DeviceHandler* handle, uint8_t slave_id, const std::string& ns) {
++void hand_worker(DeviceHandler* handle, uint8_t slave_id, const std::string& ns, StarkHardwareType hw) {
+     spdlog::info("🚀 Starting worker for {} (slave {})", ns, (int)slave_id);
+@@ -141,2 +142,6 @@
+ 
++    std::unique_ptr<TactilePublisher> tactile;
++    if (hw == STARK_HARDWARE_TYPE_REVO2_TOUCH)
++        tactile = std::make_unique<TactilePublisher>(handle, slave_id, ns);
++
+     while (running) {
+@@ -144,2 +149,3 @@
+         update_finger(handle, slave_id, lowcmd.get(), lowstate.get(), ns);
++        if (tactile) tactile->poll(handle, slave_id);
+         auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - start_time).count();
+@@ -171,4 +177,4 @@
+     std::thread left_thread, right_thread;
+-    if (left_conn.handle)  left_thread  = std::thread(hand_worker, left_conn.handle, L_id, "left");
+-    if (right_conn.handle) right_thread = std::thread(hand_worker, right_conn.handle, R_id, "right");
++    if (left_conn.handle)  left_thread  = std::thread(hand_worker, left_conn.handle, L_id, "left", left_conn.info->hardware_type);
++    if (right_conn.handle) right_thread = std::thread(hand_worker, right_conn.handle, R_id, "right", right_conn.info->hardware_type);
+ 
