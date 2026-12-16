@@ -16,3 +16,6 @@ MANIFEST.in
 
 export/
 tests/
+
+# Separate private model checkout (see README.zh-CN.md)
+/src/unitree_deploy/robot_model/g1_revo2/

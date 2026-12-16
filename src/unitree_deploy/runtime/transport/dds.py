@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from unitree_deploy.config.defaults import (
+    G1_ROBOTS,
     GO_ROBOTS,
     HG_MODE_MACHINE,
     HG_MODE_PR,
@@ -73,7 +74,7 @@ def resolve_low_level_dds(robot: str | None) -> LowLevelDDS:
         )
 
     if robot_name in HG_ROBOTS:
-        has_secondary_imu = robot_name == "g1"
+        has_secondary_imu = robot_name in G1_ROBOTS
         return LowLevelDDS(
             type="unitree_hg",
             lowcmd_topic=LOWCMD_TOPIC,

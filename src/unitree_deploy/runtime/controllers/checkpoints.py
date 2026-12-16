@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from unitree_deploy.config.defaults import (
+    G1_ROBOTS,
     RUN_POLICY_STATE,
     WIRELESS_REMOTE_BUTTON_BITS,
 )
@@ -215,7 +216,7 @@ def build_ckpt_profile(
 
 def parse_imu_source(policy: BasePolicy) -> str | None:
     robot = str(policy.config.get("robot", "")).strip().lower()
-    if robot != "g1":
+    if robot not in G1_ROBOTS:
         if "imu_source" in policy.config:
             raise ValueError("imu_source is valid only for robot: g1; remove it for other robots")
         return None

@@ -42,4 +42,9 @@ where = ["src"]
 unitree_deploy = ["robot_model/**/*"]
 
 [tool.setuptools.exclude-package-data]
-unitree_deploy = ["robot_model/**/__pycache__/*", "robot_model/**/*.pyc"]
+unitree_deploy = [
+    "robot_model/**/__pycache__/*",
+    "robot_model/**/*.pyc",
+    "robot_model/g1_revo2/*",
+    "robot_model/g1_revo2/**/*",
+]

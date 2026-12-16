@@ -64,6 +64,19 @@ def load_robot_model(
     terrain: str | Path = DEFAULT_TERRAIN,
 ) -> RobotModel:
     """Load a robot model with the given terrain."""
+    if robot == "g1revo2":
+        robot = "g1_revo2"
+    if robot == "g1" and model_xml and Path(model_xml).suffix == ".urdf":
+        from .revo2 import URDF_NAME
+
+        if Path(model_xml).name == URDF_NAME:
+            robot = "g1_revo2"
+    if robot == "g1_revo2" and model_xml is None:
+        from .revo2 import URDF_NAME
+
+        model_xml = ROBOT_MODEL_ROOT / robot / URDF_NAME
+        if not model_xml.is_file():
+            raise FileNotFoundError(f"Clone xander-2077/g1_revo2 into {model_xml.parent} first")
     # Most scripts accept --robot for the default layout and --model-xml for one-off XML overrides.
     if model_xml is not None:
         xml_path = Path(model_xml).expanduser().resolve()
@@ -94,7 +107,7 @@ def _robot_model_with_terrain(
     source_xml_path: Path,
     terrain: str | Path,
 ) -> RobotModel:
-    config_dir = source_xml_path.parent
+    config_dir = ROBOT_MODEL_ROOT / "g1" if robot == "g1_revo2" else source_xml_path.parent
     terrain_xml_path = _resolve_terrain_xml(terrain)
     combined_xml_path = _compose_model_scene_xml(source_xml_path, terrain_xml_path, robot)
     return RobotModel(
@@ -131,7 +144,12 @@ def _resolve_terrain_xml(terrain: str | Path) -> Path:
 
 
 def _compose_model_scene_xml(source_xml_path: Path, terrain_xml_path: Path, robot: str) -> Path:
-    source_root = _load_mjcf_with_includes(source_xml_path)
+    if robot == "g1_revo2" and source_xml_path.suffix == ".urdf":
+        from .revo2 import build_mjcf
+
+        source_root = build_mjcf(source_xml_path)
+    else:
+        source_root = _load_mjcf_with_includes(source_xml_path)
     terrain_root = _load_mjcf_with_includes(terrain_xml_path)
     _absolutize_asset_files(terrain_root, terrain_xml_path.parent)
     source_bytes = ET.tostring(source_root, encoding="utf-8")

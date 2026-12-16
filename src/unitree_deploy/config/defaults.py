@@ -36,7 +36,8 @@ ACC_SENSOR_NAMES = ("imu_lin_acc", "imu_acc")
 
 # ---------- DDS Topics ----------
 GO_ROBOTS = frozenset({"b2", "go2", "go2w", "b2z1"})  # robots that use unitree_go_msg_dds__LowCmd_
-HG_ROBOTS = frozenset({"as2", "g1"})  # robots that use unitree_hg_msg_dds__LowCmd_
+G1_ROBOTS = frozenset({"g1", "g1_revo2", "g1revo2"})
+HG_ROBOTS = G1_ROBOTS | {"as2"}  # robots that use unitree_hg_msg_dds__LowCmd_
 HG_MODE_PR = 0
 HG_MODE_MACHINE = 0
 
