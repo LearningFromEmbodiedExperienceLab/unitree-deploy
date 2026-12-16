@@ -11,6 +11,7 @@ from unitree_sdk2py.idl.std_msgs.msg.dds_ import String_
 from unitree_sdk2py.idl.unitree_go.msg.dds_ import MotorCmds_, MotorStates_
 
 from unitree_deploy.robot_model.revo2 import DIGITS, HandKinematics, motor_names
+from unitree_deploy.runtime.transport.tactile import touch_topic
 
 
 class SimHand:
@@ -21,13 +22,14 @@ class SimHand:
         self.sites = [model.site(f"{side}_{digit}_touch").id for digit in DIGITS]
         self.pads = {model.site_bodyid[site]: i for i, site in enumerate(self.sites)}
         self.lock = threading.Lock()
+        self.touch_seq = 0
         self.reset()
 
         prefix = f"rt/brainco/{side}"
         self.state_pub = ChannelPublisher(f"{prefix}/state", MotorStates_)
         self.state_pub.Init()
-        self.force_pub = ChannelPublisher(f"{prefix}/force3d", String_)
-        self.force_pub.Init()
+        self.touch_pub = ChannelPublisher(touch_topic(side), String_)
+        self.touch_pub.Init()
         self.cmd_sub = ChannelSubscriber(f"{prefix}/cmd", MotorCmds_)
         self.cmd_sub.Init(self.on_command)
 
@@ -78,9 +80,12 @@ class SimHand:
             state.dq = float(dq)
             msg.states.append(state)
         self.state_pub.Write(msg)
-        self.force_pub.Write(String_(json.dumps(forces.tolist())))
+        # MuJoCo provides contact forces but no calibrated capacitance model.
+        self.touch_seq = (self.touch_seq + 1) & 0xff
+        rows = [{"force3d": f, "proximity": None, "status": self.touch_seq << 8} for f in forces.tolist()]
+        self.touch_pub.Write(String_(json.dumps(rows, allow_nan=False)))
 
     def close(self):
         self.cmd_sub.Close()
         self.state_pub.Close()
-        self.force_pub.Close()
+        self.touch_pub.Close()

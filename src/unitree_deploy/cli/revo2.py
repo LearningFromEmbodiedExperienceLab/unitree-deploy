@@ -7,7 +7,8 @@ from time import monotonic, sleep
 import numpy as np
 from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
 
-from unitree_deploy.runtime.transport.tactile import TactileReader
+from unitree_deploy.robot_model.revo2 import DIGITS
+from unitree_deploy.runtime.transport.tactile import TactileReader, touch_topic
 from unitree_deploy.runtime.transport.dds import resolve_low_level_dds
 from unitree_deploy.runtime.transport.revo2 import FINGERS, Revo2Hand, make_command
 
@@ -18,6 +19,7 @@ def main() -> None:
     parser.add_argument("--side", choices=("left", "right", "both"), default="both")
     parser.add_argument("--check-g1", action="store_true", help="Also require fresh G1 lowstate")
     parser.add_argument("--check-touch", action="store_true", help="Require five valid force vectors per hand")
+    parser.add_argument("--check-proximity", action="store_true", help="Also require five raw proximity triples")
     parser.add_argument("--target", type=float, nargs=6, metavar=FINGERS, help="Normalized positions [0, 1]")
     parser.add_argument("--speed", type=float, default=0.2, help="Normalized speed (0, 1], default 0.2")
     parser.add_argument("--send", action="store_true", help="Publish the target once. The service may hold it.")
@@ -39,7 +41,7 @@ def main() -> None:
             hand = Revo2Hand(side, writable=args.send)
             stack.callback(hand.close)
             hands.append(hand)
-            if args.check_touch:
+            if args.check_touch or args.check_proximity:
                 readers[side] = TactileReader(side)
                 stack.callback(readers[side].close)
 
@@ -59,8 +61,12 @@ def main() -> None:
         while True:
             feedback = {hand.side: hand.positions() for hand in hands}
             body_ok = monotonic() - last_body <= 0.25
-            tactile = {side: reader.read() for side, reader in readers.items()}
-            touch_ok = all(f is not None and np.isfinite(f).all() for _, f in tactile.values())
+            tactile = {side: reader.read_touch() for side, reader in readers.items()}
+            touch_ok = all(
+                frame is not None and np.isfinite(frame.forces).all()
+                and (not args.check_proximity or np.isfinite(frame.proximity).all())
+                for _, frame in tactile.values()
+            )
             ready = None not in feedback.values() and (body_ok or not args.check_g1) and touch_ok
             if ready or monotonic() >= deadline:
                 break
@@ -71,10 +77,13 @@ def main() -> None:
         print(" ".join(FINGERS))
         for side, values in feedback.items():
             print(side, [round(q, 3) for q in values] if values else "missing, invalid or stale")
-        for side, (status, forces) in tactile.items():
-            print(f"rt/brainco/{side}/force3d: {status} (Fx, Fy, Fz in N)")
-            if forces is not None:
-                print(np.round(forces, 3))
+        for side, (status, frame) in tactile.items():
+            print(f"{touch_topic(side)}: {status}")
+            if frame is not None:
+                print("digit  [Fx Fy Fz] N  [self1 self2 mutual] raw  status")
+                for name, force, prox, code in zip(DIGITS, frame.forces, frame.proximity, frame.status):
+                    raw = [int(v) for v in prox] if np.isfinite(prox).all() else "—"
+                    print(name, np.round(force, 3), raw, hex(int(code)))
         if not ready:
             raise SystemExit("DDS feedback check failed. No command sent.")
         if args.send:
