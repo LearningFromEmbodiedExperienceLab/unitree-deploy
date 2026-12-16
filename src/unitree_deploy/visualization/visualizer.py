@@ -9,9 +9,12 @@ import mujoco
 import numpy as np
 import viser
 from unitree_deploy.config.defaults import DEFAULT_MODE, LOWSTATE_TOPIC, ODOM_TOPIC
-from unitree_deploy.robot_model.robot_config import DEFAULT_ROBOT, DEFAULT_TERRAIN, RobotModel, load_robot_model
+from unitree_deploy.robot_model.revo2 import BODY_MOTORS, HandKinematics, SIDES, URDF_NAME
+from unitree_deploy.robot_model.robot_config import DEFAULT_ROBOT, DEFAULT_TERRAIN, ROBOT_MODEL_ROOT, RobotModel, load_robot_model
 from unitree_deploy.sensors.realsense import RealSenseCaptureConfig
 from unitree_deploy.visualization.image_views import ImageViews
+from unitree_deploy.visualization.revo2 import HandView
+from unitree_deploy.visualization.tactile import TactileView
 from unitree_deploy.visualization.mujoco_scene import RealSenseCameraConfig, RobotScene
 from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
 from unitree_sdk2py.idl.unitree_go.msg.dds_ import SportModeState_
@@ -39,7 +42,7 @@ class RobotStateVisualizer:
     """Render LowState/Odom DDS messages on top of a MuJoCo model in Viser.
 
     Data flow:
-      LowState -> joint positions and Go2 base orientation
+      LowState -> joint positions and Go2/G1 base orientation
       optional Odom -> base position and fallback orientation
       MuJoCo forward kinematics -> Viser scene
     """
@@ -64,6 +67,8 @@ class RobotStateVisualizer:
         self.viser_server = None
         self.viser_scene = None
         self.image_views = None
+        self.hand_views: list[HandView] = []
+        self.tactile = None
         self.timer = None
         self.closed = False
 
@@ -86,6 +91,14 @@ class RobotStateVisualizer:
         self.joint_map = self.build_joint_map()
 
         self.viser_server = viser.ViserServer()
+        if self.config.robot.name == "g1_revo2":
+            focus = self.viser_server.gui.add_button_group("Focus", ("Body", "Left", "Right"))
+            focus.on_click(self.focus_camera)
+            self.tactile = TactileView(self.viser_server, self.model, allow_preview=self.config.mode == "sim")
+            for side in SIDES:
+                self.hand_views.append(HandView(
+                    side, HandKinematics(self.model, side), self.viser_server.gui, allow_preview=self.config.mode == "sim",
+                ))
         cameras = self.build_camera_configs()
         self.viser_scene = RobotScene(
             self.viser_server,
@@ -109,6 +122,23 @@ class RobotStateVisualizer:
             f"robot={self.config.robot.name} joints={len(self.joint_map)} "
             f"lowstate={self.lowstate_topic} odom={'on' if self.odomstate_subscriber else 'off'}"
         )
+
+    def focus_camera(self, event) -> None:
+        if self.viser_scene is None or event.client is None:
+            return
+        side = event.target.value.lower()
+        with self.lock:
+            if side == "body":
+                target = self.data.body("pelvis").xpos + self.viser_scene._scene_offset
+                offset = np.array([1.9, -1.2, 0.45])
+            else:
+                palm = self.data.body(f"{side}_hand_base_link")
+                axes = palm.xmat.reshape(3, 3)
+                target = palm.xpos + self.viser_scene._scene_offset + axes[:, 2] * 0.075
+                offset = axes @ np.array([-0.23, -0.10 if side == "left" else 0.10, 0.13])
+        with event.client.atomic():
+            event.client.camera.position = target + offset
+            event.client.camera.look_at = target
 
     # ----- MuJoCo model mapping -----
 
@@ -149,7 +179,7 @@ class RobotStateVisualizer:
 
     def actuator_joint_names(self) -> list[str]:
         names = []
-        for actuator_id in range(self.model.nu):
+        for actuator_id in range(BODY_MOTORS if self.config.robot.name == "g1_revo2" else self.model.nu):
             joint_id = int(self.model.actuator_trnid[actuator_id, 0])
             name = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_JOINT, joint_id)
             if name:
@@ -216,8 +246,8 @@ class RobotStateVisualizer:
                 if msg_i < len(msg.motor_state):
                     self.data.qpos[qpos_adr] = float(msg.motor_state[msg_i].q)
 
-            if self.config.robot.name == "go2" and self.base_qpos_adr is not None:
-                # Go2 and MuJoCo both use wxyz. Ignore uninitialized or invalid IMU samples.
+            if self.config.robot.name in ("go2", "g1", "g1_revo2") and self.base_qpos_adr is not None:
+                # Use pelvis IMU even when odometry is unavailable. Ignore uninitialized or invalid IMU samples.
                 quat = msg.imu_state.quaternion
                 if any(quat) and all(map(math.isfinite, quat)):
                     self.data.qpos[self.base_qpos_adr + 3 : self.base_qpos_adr + 7] = quat
@@ -241,8 +271,14 @@ class RobotStateVisualizer:
             return
 
         with self.lock:
+            for hand in self.hand_views:
+                hand.update(self.data)
             mujoco.mj_forward(self.model, self.data)
             self.viser_scene.update_from_mjdata(self.data)
+            if self.tactile is not None:
+                with self.viser_server.atomic():
+                    for hand in self.hand_views:
+                        self.tactile.update(self.data, self.viser_scene._scene_offset, hand)
         if self.image_views is not None:
             with self.viser_server.atomic():
                 self.image_views.update()
@@ -256,6 +292,10 @@ class RobotStateVisualizer:
 
         if self.timer is not None:
             self.timer.Wait(1.0)
+        if self.tactile is not None:
+            self.tactile.close()
+        for hand in self.hand_views:
+            hand.close()
         if self.lowstate_subscriber is not None:
             self.lowstate_subscriber.Close()
         if self.odomstate_subscriber is not None:
@@ -292,7 +332,18 @@ def parse_args() -> RuntimeConfig:
         help="Override camera enable setting from visualizer.yaml.",
     )
     parser.add_argument("--odom", action="store_true", help="Enable odometry on a real Go2.")
+    parser.add_argument(
+        "--revo2", action=argparse.BooleanOptionalAction, default=None,
+        help="Show BrainCo hands and subscribe to finger states (default for the bundled G1).",
+    )
     args = parser.parse_args()
+    if args.robot in ("g1_revo2", "g1revo2") and args.revo2 is False:
+        parser.error("Use --robot g1 --no-revo2 for the standard G1")
+    if args.revo2 and args.robot not in ("g1", "g1_revo2", "g1revo2"):
+        parser.error("--revo2 requires a G1 model")
+    if args.robot == "g1" and args.revo2 is not False:
+        if args.revo2 or (not args.model_xml and (ROBOT_MODEL_ROOT / "g1_revo2" / URDF_NAME).is_file()):
+            args.robot = "g1_revo2"
     return RuntimeConfig(
         robot=load_robot_model(args.robot, args.model_xml, args.terrain),
         visualizer_yaml=args.visualizer_yaml,
