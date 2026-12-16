@@ -1,4 +1,4 @@
-# Revo2 Touch 三维力数据源
+# Revo2 Touch 三维力和接近觉
 
 适用于 [宇树 brainco_hand_service](https://github.com/unitreerobotics/brainco_hand_service)
 中 `stark-sdk.h` 定义的电容触觉版 `STARK_HARDWARE_TYPE_REVO2_TOUCH`（6）。
@@ -9,7 +9,7 @@ Basic 无触觉，Pressure、Force3D、ArrayPressure 等型号需要各自的采
 ## 在 Jetson 上构建
 
 把本目录复制到 Jetson 的 `~/revo2`。在官方服务的独立源码副本操作，沿用已安装的
-Unitree SDK2 和官方编译依赖。补丁针对官方 main 分支，需要同时有
+Unitree SDK2 和官方编译依赖。补丁已在官方提交 `d71996b` 上验证，需要同时有
 `unitree/idl/ros2/String_.hpp`、`stark_get_touch_status` 和 `stark_enable_touch_sensor`。
 
 ```bash
@@ -30,19 +30,40 @@ systemctl cat brainco_hand.service
 
 ## DDS 协议
 
-Domain 0，`rt/brainco/left/force3d` 和 `rt/brainco/right/force3d`，
-类型 `std_msgs::msg::dds_::String_`。每条 data 是包含五个元素的 JSON 数组，
-依次为拇、食、中、无名、小指。每个元素为传感器局部三维力 [Fx,Fy,Fz]（N），
-无效指尖填 null。示例：
+Domain 0，每只手每次从串口读取五指的同一帧，用 `std_msgs::msg::dds_::String_` 发送 JSON。
+左手使用 `rt/brainco/left/touch`，右手使用 `rt/brainco/right/touch`。这两个话题替代原来的
+`/force3d`。电机 `/state` 和 `/cmd` 保持不变。数组顺序固定为拇、食、中、无名、小指。
 
 ```json
-[[0.3,-0.4,1.2],[0,0,0],null,[0,0,0],[0,0,0]]
+[
+  {"status":256,"force3d":[0.3,-0.4,1.2],"proximity":[8123,0,0]},
+  {"status":512,"force3d":[0,0,0],"proximity":[0,0,0]},
+  {"status":768,"force3d":null,"proximity":[1024,0,0]},
+  {"status":1028,"force3d":null,"proximity":null},
+  {"status":1280,"force3d":[0,0,0],"proximity":[0,0,0]}
+]
 ```
 
-按 [BrainCo SDK 的电容触觉计算](https://github.com/BrainCoTech/brainco-hand-sdk/blob/main/python/gui/capacitive_touch_panel.py)
-将法向力和切向力除以 100 转成牛顿，角度由度转弧度。
-Fx = Ft cos(θ)，Fy = Ft sin(θ)，Fz = Fn。保守地将状态低字节非零、
-力值为 0xffff 或非零切向力缺方向的读数记为无效。部分固件接触变化时可能短暂报错。
+- `force3d` 是指腹局部坐标系的 [Fx, Fy, Fz]，单位 N。
+  按 [BrainCo SDK 电容触觉计算](https://github.com/BrainCoTech/brainco-hand-sdk/blob/main/python/gui/capacitive_touch_panel.py)
+  将法向力和切向力除以 100，角度由度转弧度。Fx = Ft cos(θ)，Fy = Ft sin(θ)，Fz = Fn。
+  力值 0xffff 或非零切向力缺方向时仅力为 null，保留接近觉。
+- `proximity` 保留 SDK 的 [self_proximity1, self_proximity2, mutual_proximity] 三个 uint32 字段。
+  Revo2 Touch 每指只有第一路有效，后两路为 SDK 占位。第一路是电容变化原始值，未标定为距离。
+  仿真无电容传感器模型，发送 null。
+- `status` 为 SDK 原始 uint16。按 [Revo2 SDK 说明](https://github.com/BrainCoTech/brainco-hand-sdk/blob/main/python/revo2/revo2_touch.py)，
+  高字节为采样序号，低字节 0x01 表示原始值错误，0x02 表示未更新或饱和，0x04 表示持续触发超时。
+  低字节非零时该指两项读数均为 null，接触时也可能暂时出现这些标志。
+  PC 端等待每指序号首次变化，并在 250 ms 未变化或 DDS 中断时隐藏相应读数。
+
+## 在 PC 上只读验证
+
+```bash
+PYTHONPATH=src python -m unitree_deploy.cli.revo2 --net eno2 --check-g1 --check-touch --check-proximity
+```
+
+`TactileReader(side).read_touch()` 返回状态文本和最新帧。帧中 `forces` 和 `proximity` 都是
+(5, 3) 数组，缺失值为 NaN，`status` 是 (5,)。只读力的程序可继续使用 `read()`。
 
 显示位置取自 Mode 15 URDF 的 *_touch_link 指腹连杆。显示坐标假设局部 +X 朝指端、+Z 从指腹向外，
 +Y 按右手系确定。传感器相对末节的安装旋转尚未实测，若方向不符需在

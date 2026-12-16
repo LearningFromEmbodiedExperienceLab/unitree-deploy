@@ -457,8 +457,8 @@ PYTHONPATH=src python -m unitree_deploy.visualization.visualizer --robot g1 --mo
 仿真模式下可在每只手的面板勾选 **Manual preview**，通过六个滑块检查联动。
 取消勾选恢复 DDS 显示。滑块只影响画面，真机模式隐藏手动预览。
 
-每只手单独显示接收状态。`Waiting for DDS` 表示尚无有效反馈，`DDS live` 表示正在更新，
-`Stale · last pose` 表示超过 250 ms 未收到有效状态或最新数据无效，此时保留最后有效姿态。
+每只手的标题栏分别显示姿态（Pose）和触觉（Touch）来源。`Waiting` 表示尚无有效反馈，`Live` 表示 DDS 正在更新。
+姿态超过 250 ms 未更新或最新数据无效时显示 `Stale`，画面保留最后有效姿态。
 画面以 20 Hz 读取最新状态。按宇树 xr_teleoperate 的顺序，前两路映射拇指掌骨和近节，
 后四路映射食指到小指的近节。每路按 URDF 关节范围线性换算，5 个远节用 mimic 比例估算。
 Viser 只做正运动学。实际动力学和指腹碰撞由独立的仿真桥计算。
@@ -493,15 +493,20 @@ unitree-controller --mode real --net eno2 --ckpt ckpt/g1/vanilla_ppo_flat
 收到有效 `positions()` 后由遥操或策略提供各自的六维目标，调用 `send(positions, speed)`，
 退出时调用 `close()`。避免在身体实时循环内等待 DDS 匹配。
 
-### Revo2 指尖三维力
+### Revo2 指尖三维力和接近觉
 
-在 Viser 的 **Fingertip forces · N** 面板查看两手各五指的 Fx、Fy、Fz 和合力大小。
+在 Viser 的 **Fingertip forces & proximity** 面板查看两手各五指的 Fx、Fy、Fz 和合力大小。
 左手为青色箭头，右手为橙色箭头。用 **mm / N** 调整长度比例。
 小于 0.01 N 的箭头隐藏，其余箭头长度限制在 9–150 mm，数值表不受显示比例影响。
 离线模式可勾选 **Force demo · simulated**，选择全部或单个手指，拖动三轴力滑块，
 再配合 **Manual preview** 观察力箭头随手指转动。演示只影响本地画面。
 
-原版宇树手部服务没有三维力输出。实测数据需要[Jetson 触觉扩展或兼容发布端](jetson/revo2/README.md)。
+左右手各用一个话题 `rt/brainco/left/touch`、`rt/brainco/right/touch`，同帧包含五指三维力、接近觉和状态字。
+**Prox. (raw)** 显示每指的电容变化原始值，未换算成距离。仿真不生成接近觉。
+**Status** 显示逐指状态字，窄面板中显示在指名下方。无效读数所在行以琥珀色标注。
+`no new sample` 表示对应指的传感器序号尚未变化或已超过 250 ms 没有更新。
+
+原版宇树手部服务没有触觉输出。实测数据需要[Jetson 触觉扩展或兼容发布端](jetson/revo2/README.md)。
 在真机模式下，力和关节反馈都有效才绘制箭头。任一路超过 250 ms 未更新就隐藏该手箭头。
 表格中的「—」代表传感器读数无效。指腹坐标方向需按实际安装校验。
 
@@ -549,7 +554,7 @@ PYTHONPATH=src python -m unitree_deploy.cli.controller --mode sim --robot g1_rev
 触觉用于观测，不参与闭环限力。真机前可先做只读检查，要求身体、双手和十指反馈全部有效：
 
 ```bash
-PYTHONPATH=src python -m unitree_deploy.cli.revo2 --net eno2 --check-g1 --check-touch
+PYTHONPATH=src python -m unitree_deploy.cli.revo2 --net eno2 --check-g1 --check-touch --check-proximity
 ```
 
 真机需先确认手型、触觉发布端、可靠吊挂和运控接管条件。控制器的 real 模式会释放原厂运控，
