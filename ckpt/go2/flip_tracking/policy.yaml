@@ -1,0 +1,57 @@
+# FlipTracking-Go2, 2026-12-17_22-56-38_newton_steel_policy_50hz_action_rate_0.01_entropy_0.005
+robot: go2
+policy_class: flip_tracking_policy:FlipTrackingPolicy
+policy_path: ./policy.onnx
+policy_input_name: obs
+policy_output_name: actions
+physics_dt: 0.005
+decimation: 4
+policy_step_dt: 0.02
+runtime_command_dim: 3
+
+# Sim keys 1/2/3/4. Presses during playback are discarded.
+motion_buttons:
+  DPadUp: motions/frontflip.npz
+  DPadDown: motions/backflip.npz
+  DPadLeft: motions/sideflip_left.npz
+  DPadRight: motions/sideflip_right.npz
+
+sdk_joint_order: &motors [
+  FR_hip_joint, FR_thigh_joint, FR_calf_joint, FL_hip_joint, FL_thigh_joint, FL_calf_joint,
+  RR_hip_joint, RR_thigh_joint, RR_calf_joint, RL_hip_joint, RL_thigh_joint, RL_calf_joint
+]
+obs_joint_order: *motors
+action_joint_order: *motors
+default_qpos: [-0.1, 0.8, -1.5, 0.1, 0.8, -1.5, -0.1, 1.0, -1.5, 0.1, 1.0, -1.5]
+
+obs_use_scaled_prev_action: false
+observation_types:
+  motion_command: unitree_deploy.obs.motion_tracking_obs:MotionCommandObservation
+  base_ang_vel: BaseAngularVelocityObservation
+  projected_gravity: ProjectedGravityObservation
+  joint_pos_rel: JointPositionObservation
+  joint_vel: JointVelocityObservation
+  prev_action: PreviousActionObservation
+observations:
+  - type: motion_command
+    history_len: 1
+    params: {motion_command_terms: [joint_pos, joint_vel], num_joints: 12}
+  - {type: base_ang_vel, history_len: 1}
+  - {type: projected_gravity, history_len: 1}
+  - {type: joint_pos_rel, history_len: 1}
+  - {type: joint_vel, history_len: 1}
+  - {type: prev_action, history_len: 1}
+
+action_dim: 12
+action_clip: null
+action_scale: [0.125, 0.25, 0.25, 0.125, 0.25, 0.25, 0.125, 0.25, 0.25, 0.125, 0.25, 0.25]
+
+clip_torque: true
+torque_limits:
+  '.*_(hip|thigh|calf)_joint': 30.0
+
+kp_policy: [25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25]
+kd_policy: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
+kp_fixed_stand: [50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50]
+kd_fixed_stand: &kd_stand [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+kd_damping: *kd_stand
