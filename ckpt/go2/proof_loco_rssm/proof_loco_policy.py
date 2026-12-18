@@ -7,11 +7,12 @@ import onnxruntime as ort
 
 from unitree_deploy.obs import ObservationContext
 from unitree_deploy.policy.base_policy import BasePolicy, ExecutionProvider, ObservationRegistry
+from unitree_deploy.runtime.transport.realsense import ImageStackPublisher
 from unitree_deploy.utils.import_utils import import_symbol
 
 
 class ProofLocoPolicy(BasePolicy):
-    """WebDemo depth encoder and recurrent actor."""
+    """PROOF depth encoder and RSSM actor."""
 
     def __init__(
         self,
@@ -28,11 +29,11 @@ class ProofLocoPolicy(BasePolicy):
         )
         actor_inputs = {item.name: item for item in self.session.get_inputs()}
         self.recurrent_inputs = {}
-        for name in ("h_in", "gate_in", "gate_valid_in", "gate_open_in"):
+        for name in ("deter_in", "stoch_in", "gate_in", "gate_valid_in", "gate_open_in"):
             info = actor_inputs[name]
             dtype = np.bool_ if info.type == "tensor(bool)" else np.float32
             self.recurrent_inputs[name] = np.zeros(info.shape, dtype=dtype)
-        self.recurrent_outputs = ["h_out", "gate_out", "gate_valid_out", "gate_open_out"]
+        self.recurrent_outputs = ["deter_out", "stoch_out", "gate_out", "gate_valid_out", "gate_open_out"]
         self.target_q_clip = self.config["target_q_clip"]
         depth_spec = self.config["depth_observation"]
         params = dict(depth_spec["params"])
@@ -45,6 +46,7 @@ class ProofLocoPolicy(BasePolicy):
             self.depth.close()
             raise ValueError(f"depth observation has shape {depth_shape}, encoder expects {encoder_shape}")
         self.depth_shape = depth_shape
+        self.debug_images = ImageStackPublisher(self.config.get("encoder_debug_stream"), depth_shape[1:])
 
     def reset(self) -> None:
         super().reset()
@@ -53,6 +55,7 @@ class ProofLocoPolicy(BasePolicy):
             state.fill(0)
 
     def close(self) -> None:
+        self.debug_images.close()
         self.depth.close()
 
     def compute_target_q(self, context: ObservationContext) -> np.ndarray:
@@ -61,9 +64,11 @@ class ProofLocoPolicy(BasePolicy):
         return np.clip(target, *self.target_q_clip, out=target)
 
     def _infer_action(self, obs_vector: np.ndarray) -> np.ndarray:
-        depth = self.depth.ordered_buffer().reshape(self.depth_shape)
-        (latent,) = self.encoder.run(["depth_image_latent"], {"depth_image": depth})
-        actor_obs = np.concatenate((obs_vector[None, :], latent), axis=1)
+        if self.depth.updated:
+            depth = self.depth.ordered_buffer().reshape(self.depth_shape)
+            (self.depth_latent,) = self.encoder.run(["depth_image_latent"], {"depth_image": depth})
+            self.debug_images.publish(depth[0], self.depth.frame.timestamp_sec)
+        actor_obs = np.concatenate((obs_vector[None, :], self.depth_latent), axis=1)
         action, *states = self.session.run(
             [self.action_output_name, *self.recurrent_outputs],
             {self.input_name: actor_obs, **self.recurrent_inputs},

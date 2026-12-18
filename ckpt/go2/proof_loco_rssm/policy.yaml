@@ -44,7 +44,7 @@ observation_types:
   joint_pos_rel: JointPositionObservation
   joint_vel: JointVelocityObservation
   prev_action: PreviousActionObservation
-  depth: "../proof_loco/proof_loco_observations:DepthImageObservation"
+  depth: "proof_loco_observations:DepthImageObservation"
 
 observations:
   - {type: base_ang_vel, history_len: 10}

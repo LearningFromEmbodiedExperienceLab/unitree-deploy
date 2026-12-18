@@ -1,0 +1,14 @@
+default: vanilla_ppo_flat
+
+ckpts:
+  vanilla_ppo_flat: "../vanilla_ppo_flat"
+  hand_stand: "./hand_stand"
+  foot_stand: "./foot_stand"
+
+# Select (sim key 0) toggles stand_command. Turn it off before switching.
+switch:
+  only_when: [run_policy]
+  buttons:
+    DPadUp: hand_stand
+    DPadDown: foot_stand
+    B: vanilla_ppo_flat

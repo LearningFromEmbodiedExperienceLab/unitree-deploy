@@ -42,6 +42,7 @@ class DepthImageObservation(ObservationBase):
         self.history_offsets = np.arange(history_len - 1, -1, -1) * history_interval_sec
         self.frames = deque()
         self.frame = None
+        self.updated = False
         self.received_at = float("-inf")
 
         self.tan_half_fovx = np.tan(np.deg2rad(fovx) / 2)
@@ -55,12 +56,14 @@ class DepthImageObservation(ObservationBase):
         super().reset()
         self.frames.clear()
         self.frame = None
+        self.updated = False
         self.received_at = float("-inf")
 
     def close(self) -> None:
         self.source.close()
 
     def update(self, context: ObservationContext) -> None:
+        self.updated = False
         frame = self.source.read()
         now = time.monotonic()
         if frame is not None and frame.depth is not None:
@@ -69,6 +72,7 @@ class DepthImageObservation(ObservationBase):
             if now - published_at <= self.max_age:
                 if not self.frames or stamp != self.frames[-1][0]:
                     self._append_frame(context, frame, stamp, now)
+                    self.updated = True
                     self.received_at = published_at
                 elif frame.published_at is not None:
                     self.received_at = published_at

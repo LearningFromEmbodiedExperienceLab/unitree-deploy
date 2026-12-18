@@ -1,7 +1,7 @@
 cameras:
   - camera_name: proof_loco_depth
-    color_width: 480
-    color_height: 270
+    color_width: 640
+    color_height: 480
     depth_width: 480
     depth_height: 270
     fps: 30

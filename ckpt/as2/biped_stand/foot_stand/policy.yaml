@@ -1,0 +1,61 @@
+# AS2 foot_stand, 2026-12-18_17-58-32_newton_steel
+robot: as2
+policy_class: ../../../go2/biped_stand/biped_stand_policy:BipedStandPolicy
+policy_path: ./policy.onnx
+policy_input_name: obs
+policy_output_name: actions
+physics_dt: 0.005
+decimation: 4
+policy_step_dt: 0.02
+runtime_command_dim: 3
+
+sdk_joint_order: &motors [
+  FR_hip_joint, FR_thigh_joint, FR_calf_joint, FL_hip_joint, FL_thigh_joint, FL_calf_joint,
+  RR_hip_joint, RR_thigh_joint, RR_calf_joint, RL_hip_joint, RL_thigh_joint, RL_calf_joint
+]
+obs_joint_order: *motors
+action_joint_order: *motors
+default_qpos: [0, 0.8, -1.5, 0, 0.8, -1.5, 0, 1.0, -1.5, 0, 1.0, -1.5]
+
+# Free-leg offset packed into ONNX, in radians and obs_joint_order.
+transition_time_s: 1.5
+stand_qpos_offset: [0, 1.3, -0.4, 0, 1.3, -0.4, 0, 0, 0, 0, 0, 0]
+
+obs_use_scaled_prev_action: false
+obs_prime_on_reset: true
+obs_group_concat_mode: term_major
+observation_types:
+  base_ang_vel: BaseAngularVelocityObservation
+  projected_gravity: ProjectedGravityObservation
+  command: CommandObservation
+  stand_command: ButtonToggleObservation
+  joint_pos_rel: JointPositionObservation
+  joint_vel: JointVelocityObservation
+  prev_action: PreviousActionObservation
+observations:
+  - {type: base_ang_vel, history_len: 5}
+  - {type: projected_gravity, history_len: 5}
+  - type: command
+    history_len: 5
+    command_range: [[-1.0, 1.0], [0.0, 0.0], [-1.0, 1.0]]
+  - type: stand_command
+    history_len: 5
+    params: {button: Select, initial: false}
+  - {type: joint_pos_rel, history_len: 5}
+  - {type: joint_vel, history_len: 5}
+  - {type: prev_action, history_len: 5}
+
+action_dim: 12
+action_clip: null
+action_scale: [0.125, 0.25, 0.25, 0.125, 0.25, 0.25, 0.125, 0.25, 0.25, 0.125, 0.25, 0.25]
+
+clip_torque: true
+torque_limits:
+  '.*_(hip|thigh)_joint': 60.0
+  '.*_calf_joint': 90.0
+
+kp_policy: &kp [40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40]
+kd_policy: &kd [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+kp_fixed_stand: *kp
+kd_fixed_stand: *kd
+kd_damping: [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
