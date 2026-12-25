@@ -1,0 +1,9 @@
+default: vanilla_ppo_flat
+
+ckpts:
+  vanilla_ppo_flat: "../vanilla_ppo_flat"
+  flip_tracking: "./"
+
+switch:
+  only_when: [run_policy]
+  button: B

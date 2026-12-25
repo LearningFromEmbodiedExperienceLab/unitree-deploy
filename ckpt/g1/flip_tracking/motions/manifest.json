@@ -1,5 +1,4 @@
 {
-  "format_version": 2,
   "timestep": 0.02,
   "qpos_names": [
     "root_tx",
