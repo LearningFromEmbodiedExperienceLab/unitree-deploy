@@ -1,0 +1,22 @@
+##################### user alias -- START -- ####################
+alias sb="clear; source ~/.bashrc"
+alias sz="clear; source ~/.zshrc"
+alias cl='clear'
+alias vba='vim ~/.bash_aliases'
+alias vza='vim ~/.zsh_aliases'
+alias lsg='ls | grep'
+alias llg='ll | grep'
+alias psa='ps -aux'
+
+alias upi='uv pip install'
+
+alias n='vim'
+
+alias ..='cd ..'
+alias ..2='cd ../..'
+alias ..3='cd ../../..'
+
+alias mx='tmux'
+alias ns='nvidia-smi'
+
+##################### user alias -- END -- ####################
