@@ -36,11 +36,11 @@ observations:
   - type: motion_command
     history_len: 1
     params: {motion_command_terms: [joint_pos, joint_vel], num_joints: 12}
-  - {type: base_ang_vel, history_len: 1}
-  - {type: projected_gravity, history_len: 1}
-  - {type: joint_pos_rel, history_len: 1}
-  - {type: joint_vel, history_len: 1}
-  - {type: prev_action, history_len: 1}
+  - {type: base_ang_vel, history_len: 5}
+  - {type: projected_gravity, history_len: 5}
+  - {type: joint_pos_rel, history_len: 5}
+  - {type: joint_vel, history_len: 5}
+  - {type: prev_action, history_len: 5}
 
 action_dim: 12
 action_clip: null

@@ -18,8 +18,6 @@ class Any4HDMIMotionClip:
         if manifest_path is None:
             raise ValueError(f"Missing any4hdmi manifest.json above {path}")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest.get("format_version") != 2:
-            raise ValueError(f"Expected any4hdmi format_version 2 in {manifest_path}")
         names = manifest["qpos_names"]
         source_dt = float(manifest["timestep"])
         if not np.isfinite([dt, source_dt]).all() or min(dt, source_dt) <= 0:
